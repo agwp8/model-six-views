@@ -3,9 +3,7 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [1.0.3-rc1] - 2026-11-29
-
-预发布版本，用于验证新功能与新增的自动启发式；行为可能与后续正式版不同。
+## [1.0.3] - 2026-11-29
 
 ### 新增
 
@@ -35,7 +33,7 @@
 - 启发式与 `-only` / `-hide` 的执行顺序：先按用户筛选，再应用启发式，
   显式挑选的部件不会被「剔除辅助网格」误删
 
-**完整变更**：https://github.com/agwp8/model-six-views/compare/v1.0.2...v1.0.3-rc1
+**完整变更**：https://github.com/agwp8/model-six-views/compare/v1.0.2...v1.0.3
 
 ## [1.0.2] - 2026-11-29
 
