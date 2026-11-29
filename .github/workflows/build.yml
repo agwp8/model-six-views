@@ -5,6 +5,9 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -23,14 +26,36 @@ jobs:
           python -m PyInstaller --noconfirm --onefile --name six-views
           --hidden-import assimp_py views.py
 
+      - name: Package release (exe + LICENSE + NOTICE)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path out -Force | Out-Null
+          Copy-Item dist/six-views.exe out/
+          Copy-Item LICENSE out/
+          Copy-Item NOTICE out/
+          Compress-Archive -Path out/* -DestinationPath dist/six-views-win64.zip -Force
+          Get-ChildItem dist | Select-Object Name, Length
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: six-views-win64
-          path: dist/six-views.exe
+          path: |
+            dist/six-views.exe
+            dist/six-views-win64.zip
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/six-views.exe
+          files: |
+            dist/six-views-win64.zip
+            dist/six-views.exe
+          body: |
+            单文件可执行版本，解压即用。
+
+            - 支持 `.obj` `.fbx` `.dae` `.glb` `.gltf` `.stl` `.ply` `.3ds`
+            - `.blend`：Blender 2.79 及更早可直接读取，2.80 及以上需本机安装 Blender
+            - 纯 CPU 软件渲染，无需显卡
+
+            许可：Apache License 2.0（见压缩包内 `LICENSE` 与 `NOTICE`）。
