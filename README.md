@@ -64,7 +64,7 @@ python views.py 模型.obj
 | `.blend` | Blender 2.79 及以下：内置 Assimp 直接读取<br>Blender 2.80 及以上：调用本地 Blender | 2.79 以下不需要；2.80 以上需安装 Blender |
 
 `.blend` 需要区分版本：Blender 2.80 调整了文件内部结构，Assimp 无法解析，
-因此 2.80 及以上版本的 `.blend` 必须通过本地 Blender 转换（后台 `-b` 模式，不占用显卡）；
+因此 2.80 及以上版本的 `.blend` 必须通过本地 Blender 转换（后台 `-b` 模式，不占用显卡），支持 Blender 2.80 起的各版本，转换脚本会在新旧导出 API 之间自动回退；
 2.79 及更早版本可由内置解析器直接读取，无需安装任何外部程序。
 
 Assimp 无法处理含非 ASCII 字符的路径，因此程序会先将输入复制至纯英文临时目录再解析。
@@ -162,7 +162,7 @@ Assimp 无法处理含非 ASCII 字符的路径，因此程序会先将输入复
 **提示“未找到 Blender”**
 
 程序会按以下顺序查找 `blender.exe`：`-blender` 参数 → `BLENDER_PATH` 环境变量 →
-`PATH` → `Program Files` 下的安装 → 注册表中 `.blend` 的打开命令 → 各磁盘常见目录。
+`PATH` → `Program Files` 下的安装 → **Steam 库**（含非系统盘的库）→ 注册表中 `.blend` 的打开命令 → 各磁盘常见目录。
 
 若均未找到，程序会**提示输入完整路径**，输入一次即写入 `config.cfg`，后续无需重复输入。
 直接回车则表示放弃，此时可改用 `.obj`：在 Blender 中导出后重新运行。

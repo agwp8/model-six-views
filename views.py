@@ -216,6 +216,50 @@ def find_blender():
         cands += glob.glob(os.path.join(base, 'Blender*', 'blender.exe'))
         cands += glob.glob(os.path.join(base, 'Steam', 'steamapps', 'common', 'Blender', 'blender.exe'))
 
+    # 4b) Steam 安装的 Blender（含其他盘的库）
+    steam_roots = []
+    try:
+        import winreg
+        for val in ('SteamPath', 'SteamExe'):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\\Valve\\Steam') as k:
+                    v = winreg.QueryValueEx(k, val)[0]
+                steam_roots.append(v)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+    libs = []
+    for sr in steam_roots:
+        sr = sr.replace('/', '\\')
+        if sr.lower().endswith('.exe'):
+            sr = os.path.dirname(sr)
+        libs.append(sr)
+        for vdf in (os.path.join(sr, 'steamapps', 'libraryfolders.vdf'),
+                    os.path.join(sr, 'config', 'libraryfolders.vdf')):
+            try:
+                txt = open(vdf, encoding='utf-8', errors='ignore').read()
+            except Exception:
+                continue
+            for m in re.finditer(r'"path"\s*"([^"]+)"', txt):
+                libs.append(m.group(1).replace('\\\\', '\\'))
+            break
+
+    for lib in libs:
+        cands.append(os.path.join(lib, 'steamapps', 'common', 'Blender', 'blender.exe'))
+
+    # 各盘的常见 Steam 库位置
+    try:
+        import string
+        for letter in string.ascii_uppercase:
+            for sub in ('SteamLibrary', 'Steam', 'Games\\SteamLibrary',
+                        'Steam\\steamapps'):
+                cands.append(os.path.join(letter + ':' + os.sep, sub,
+                                          'steamapps', 'common', 'Blender', 'blender.exe'))
+    except Exception:
+        pass
+
     # 5) 注册表里 .blend 的打开命令（可能指向旧路径，需校验）
     try:
         import winreg
@@ -267,32 +311,134 @@ def find_blender():
 
 
 BLENDER_SCRIPT = r'''
-import sys, bpy
+import sys, os, bpy
+
 argv = sys.argv[sys.argv.index("--") + 1:]
 src, dst = argv[0], argv[1]
+outdir = os.path.dirname(dst)
+
+print("[views] Blender", bpy.app.version_string)
+
+# ---------- 1. 载入 ----------
 bpy.ops.wm.read_factory_settings(use_empty=True)
 ext = src.lower().rsplit(".", 1)[-1]
 if ext == "blend":
     bpy.ops.wm.open_mainfile(filepath=src)
+elif ext == "fbx":
+    bpy.ops.import_scene.fbx(filepath=src)
+elif ext in ("glb", "gltf"):
+    bpy.ops.import_scene.gltf(filepath=src)
+elif ext == "dae":
+    bpy.ops.wm.collada_import(filepath=src)
+elif ext == "stl":
+    bpy.ops.import_mesh.stl(filepath=src)
+elif ext == "ply":
+    bpy.ops.import_mesh.ply(filepath=src)
+elif ext == "3ds":
+    bpy.ops.import_scene.autodesk_3ds(filepath=src)
 else:
-    if ext == "fbx":
-        bpy.ops.import_scene.fbx(filepath=src)
-    elif ext in ("glb", "gltf"):
-        bpy.ops.import_scene.gltf(filepath=src)
-    elif ext == "dae":
-        bpy.ops.wm.collada_import(filepath=src)
-    elif ext == "stl":
-        bpy.ops.import_mesh.stl(filepath=src)
-    elif ext == "ply":
-        bpy.ops.import_mesh.ply(filepath=src)
-    elif ext == "3ds":
-        bpy.ops.import_scene.autodesk_3ds(filepath=src)
-    else:
-        raise SystemExit("unsupported: " + ext)
+    raise SystemExit("unsupported format: " + ext)
 
-# 有贴图的保留，无贴图也行；导出为 OBJ + MTL + 贴图
-bpy.ops.wm.obj_export(filepath=dst, export_materials=True, export_uv=True,
-                      export_normals=True, export_selected_objects=False)
+# ---------- 2. 清洗：只留可见网格 ----------
+# 排除：非网格（灯光/相机/空物体）、视图或渲染隐藏、碰撞盒/布尔块/辅助物体、空网格
+SKIP_PREFIX = ("ucx_", "ubx_", "usp_", "ucp_", "collision", "collider",
+               "boolean", "cutter", "helper", "proxy", "bounds",
+               "lattice", "armature", "rig_proxy")
+removed = []
+for ob in list(bpy.data.objects):
+    name = ob.name.lower()
+    drop = ob.type != 'MESH' or bool(ob.hide_viewport) or bool(ob.hide_render) \
+        or name.startswith(SKIP_PREFIX)
+    if not drop:
+        me = ob.data
+        if me is None or len(me.polygons) == 0:
+            drop = True
+    if drop:
+        removed.append(ob.name)
+        try:
+            bpy.data.objects.remove(ob, do_unlink=True)
+        except Exception:
+            pass
+if removed:
+    head = ", ".join(removed[:8])
+    more = "" if len(removed) <= 8 else " ..."
+    print("[views] 已排除 %d 个对象: %s%s" % (len(removed), head, more))
+
+if not any(o.type == 'MESH' for o in bpy.data.objects):
+    raise SystemExit("cleanup left no mesh")
+
+# ---------- 3. 贴图：打包的/内存里的先落到磁盘 ----------
+texdir = os.path.join(outdir, "textures")
+try:
+    os.makedirs(texdir, exist_ok=True)
+except Exception:
+    pass
+
+saved = 0
+for img in list(bpy.data.images):
+    if img.name in ("Render Result", "Viewer Node"):
+        continue
+    try:
+        fn = os.path.basename(img.filepath) if img.filepath else ""
+        if not fn:
+            fn = img.name.replace(" ", "_") + ".png"
+        if "." not in fn:
+            fn += ".png"
+        tpath = os.path.join(texdir, fn)
+        need = bool(img.packed_file) or not img.filepath
+        if not need:
+            try:
+                need = not os.path.exists(bpy.path.abspath(img.filepath))
+            except Exception:
+                need = True
+        if need:
+            img.file_format = "PNG"
+            img.filepath_raw = tpath
+            img.save()
+            saved += 1
+        else:
+            img.filepath = bpy.path.abspath(img.filepath)
+    except Exception as e:
+        print("[views] 贴图跳过 %s: %s" % (img.name, e))
+if saved:
+    print("[views] 已导出贴图 %d 张 -> textures/" % saved)
+
+# ---------- 4. 导出 OBJ（多版本回退） ----------
+base_kw = dict(filepath=dst, export_uv=True, export_normals=True,
+               export_selected_objects=False)
+attempts = []
+
+# Blender 3.2+ / 4.x：C++ 导出器
+attempts.append(("wm.obj_export(materials=bool)",
+                 lambda: bpy.ops.wm.obj_export(**dict(base_kw, export_materials=True, path_mode='COPY'))))
+attempts.append(("wm.obj_export(materials=enum)",
+                 lambda: bpy.ops.wm.obj_export(**dict(base_kw, export_materials='EXPORT', path_mode='COPY'))))
+attempts.append(("wm.obj_export(minimal)",
+                 lambda: bpy.ops.wm.obj_export(**base_kw)))
+
+# Blender 2.80 - 3.x：旧版 Python 导出器
+attempts.append(("export_scene.obj(legacy)",
+                 lambda: bpy.ops.export_scene.obj(
+                     filepath=dst, use_materials=True, use_uvs=True,
+                     use_normals=True, use_selection=False, path_mode='COPY')))
+attempts.append(("export_scene.obj(legacy,minimal)",
+                 lambda: bpy.ops.export_scene.obj(filepath=dst, use_materials=True)))
+
+last_err = None
+for label, call in attempts:
+    try:
+        call()
+        if os.path.exists(dst) and os.path.getsize(dst) > 0:
+            print("[views] 导出方式: %s" % label)
+            break
+    except (AttributeError, TypeError, RuntimeError) as e:
+        last_err = "%s -> %s" % (label, e)
+        continue
+else:
+    raise SystemExit("obj export failed; last error: %s" % last_err)
+
+if not os.path.exists(dst):
+    raise SystemExit("obj export produced no file")
 '''
 
 
@@ -367,6 +513,11 @@ def convert_with_blender(src):
     print('  正在通过 Blender 转换，首次执行耗时较长')
     r = subprocess.run([bl, '-b', '--factory-startup', '--python', script, '--', src, dst],
                        capture_output=True, timeout=600)
+    out = (r.stdout or b'').decode('utf-8', 'replace')
+    for line in out.splitlines():
+        if '[views]' in line:
+            print('  ' + line.split('[views]', 1)[1].strip())
+
     if not os.path.exists(dst):
         raw = (r.stderr or r.stdout or b'')
         msg = raw.decode('utf-8', 'replace')[-800:]
@@ -409,8 +560,9 @@ def load_obj(path):
       第二遍每组只取用到的顶点，重编成局部索引
     """
     GV, GT = [], []
-    groups = []          # [(name, [(vi,ti) x3, ...])]
+    groups = []          # [(name, [((vi,ti)x3, matname), ...])]
     cur_name, cur_faces = 'default', []
+    cur_mat = ''
 
     with _open_text(path) as f:
         for line in f:
@@ -420,6 +572,8 @@ def load_obj(path):
             elif line.startswith('vt '):
                 p = line.split()
                 GT.append((float(p[1]), float(p[2])))
+            elif line.startswith('usemtl '):
+                cur_mat = line[7:].strip()
             elif line.startswith('o ') or line.startswith('g '):
                 name = line[2:].strip() or 'default'
                 if name != cur_name:
@@ -440,7 +594,7 @@ def load_obj(path):
                         ti = -1
                     verts.append((vi, ti))
                 for i in range(1, len(verts) - 1):
-                    cur_faces.append((verts[0], verts[i], verts[i + 1]))
+                    cur_faces.append(((verts[0], verts[i], verts[i + 1]), cur_mat))
     if cur_faces:
         groups.append((cur_name, cur_faces))
 
@@ -448,8 +602,8 @@ def load_obj(path):
     for name, faces in groups:
         vmap, tmap = {}, {}
         vlist, tlist = [], []
-        fl, ftl = [], []
-        for tri in faces:
+        fl, ftl, fmat = [], [], []
+        for tri, mat in faces:
             idx, tidx = [], []
             for vi, ti in tri:
                 if vi not in vmap:
@@ -465,32 +619,73 @@ def load_obj(path):
                     tidx.append(-1)
             fl.append(tuple(idx))
             ftl.append(tuple(tidx))
+            fmat.append(mat)
         if not fl:
             continue
         v = np.asarray(vlist, float)
         f = np.asarray(fl, np.int32)
         vt = np.asarray(tlist, float) if tlist else np.zeros((0, 2))
         ft = np.asarray(ftl, np.int32) if tlist else np.zeros((0, 3), np.int32)
-        parts.append((name, v, f, vt, ft))
+        parts.append((name, v, f, vt, ft, fmat))
     return parts
 
 
-def find_texture(obj_path):
+def find_textures(obj_path):
+    """返回 {材质名: RGBA 数组}，键为空串表示默认材质"""
     d = os.path.dirname(obj_path)
     mtl = None
     with _open_text(obj_path) as f:
         for line in f:
             if line.startswith('mtllib '):
-                mtl = os.path.join(d, line.split(None, 1)[1].strip())
+                raw = line.split(None, 1)[1].strip().strip('"')
+                raw = raw.replace('\\', '/')
+                for cand in (os.path.normpath(os.path.join(d, raw)),
+                             os.path.normpath(os.path.join(d, os.path.basename(raw)))):
+                    if os.path.exists(cand):
+                        mtl = cand
+                        break
                 break
     if not mtl or not os.path.exists(mtl):
-        return None
+        return {}
+
+    out = {}
+    cur = ''
     with _open_text(mtl) as f:
         for line in f:
-            if line.lower().startswith('map_kd'):
-                p = os.path.join(d, os.path.basename(line.split(None, 1)[1].strip()))
-                if os.path.exists(p):
-                    return np.asarray(Image.open(p).convert('RGB'), float) / 255.0
+            line = line.strip()
+            if line.lower().startswith('newmtl '):
+                cur = line[7:].strip()
+            elif line.lower().startswith('map_kd'):
+                rel = line.split(None, 1)[1].strip().split('#')[0].strip().strip('"')
+                cands = [
+                    os.path.join(d, os.path.basename(rel)),
+                    os.path.join(d, 'textures', os.path.basename(rel)),
+                    os.path.join(d, rel.replace('\\', '/').lstrip('./')),
+                    os.path.join(d, rel.replace('\\', '/')),
+                ]
+                if os.path.isabs(rel):
+                    cands.append(rel)
+                for p in cands:
+                    try:
+                        if not os.path.exists(p):
+                            continue
+                        im = Image.open(p)
+                        if im.mode in ('RGBA', 'LA', 'P'):
+                            arr = np.asarray(im.convert('RGBA'), float) / 255.0
+                        else:
+                            arr = np.asarray(im.convert('RGB'), float) / 255.0
+                        out[cur] = arr
+                        break
+                    except Exception:
+                        continue
+    return out
+
+
+def find_texture(obj_path):
+    """兼容旧接口：返回第一张贴图（RGB）"""
+    tx = find_textures(obj_path)
+    for v in tx.values():
+        return v[:, :, :3] if v.ndim == 3 and v.shape[2] > 3 else v
     return None
 
 
@@ -559,6 +754,14 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
     cols = np.stack([shade * base[0], shade * base[1], shade * base[2]], 1)
 
     order = sel[np.argsort((Z0 + Z1 + Z2)[sel] / 3.0)]
+
+    texs = vtT = ftT = ftex = None
+    if textured is not None:
+        try:
+            texs, vtT, ftT, ftex = textured
+        except Exception:
+            textured = None
+
     for i in order:
         x0, x1, x2 = X0[i], X1[i], X2[i]
         y0, y1, y2 = Y0[i], Y1[i], Y2[i]
@@ -583,24 +786,48 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
         upd = m & (dep > sub)
         if not upd.any():
             continue
-        sub[upd] = dep[upd]
+        # ---- 先采样：拿到颜色与 alpha，再决定要不要写深度 ----
         color = cols[i]
-        if textured is not None:
-            tex, vt, ft = textured
-            ta, tb, tc = ft[i]
+        tex = None
+        tri_uv = None
+        if texs is not None and ftT is not None and i < len(ftT):
+            ta, tb, tc = ftT[i]
             if ta >= 0 and tb >= 0 and tc >= 0:
-                uu = vt[ta, 0] * l0 + vt[tb, 0] * l1 + vt[tc, 0] * l2
-                vv = vt[ta, 1] * l0 + vt[tb, 1] * l1 + vt[tc, 1] * l2
-                th, tw = tex.shape[:2]
-                ix = np.clip((uu * tw).astype(int), 0, tw - 1)
-                iy = np.clip(((1 - vv) * th).astype(int), 0, th - 1)
-                color = tex[iy, ix]
+                slot = int(ftex[i]) if (ftex is not None and ftex[i] >= 0) else 0
+                if 0 <= slot < len(texs) and texs[slot] is not None:
+                    tex = texs[slot]
+                    tri_uv = (ta, tb, tc)
+
+        if tex is not None:
+            ta, tb, tc = tri_uv
+            uu = vtT[ta, 0] * l0 + vtT[tb, 0] * l1 + vtT[tc, 0] * l2
+            vv = vtT[ta, 1] * l0 + vtT[tb, 1] * l1 + vtT[tc, 1] * l2
+            uu = np.mod(uu, 1.0)          # Wrap：支持平铺 UV
+            vv = np.mod(vv, 1.0)
+            th, tw = tex.shape[:2]
+            ix = np.clip((uu * tw).astype(int), 0, tw - 1)
+            iy = np.clip(((1.0 - vv) * th).astype(int), 0, th - 1)   # OBJ 左下原点 -> 数组左上
+            smp = tex[iy, ix]
+            if smp.ndim == 3 and smp.shape[2] > 3:
+                talpha = smp[..., 3]
+                upd = upd & (talpha >= 0.5)    # 透明像素完全不参与：不写深度、不写颜色
+                if not upd.any():
+                    continue
+                rgb = smp[..., :3]
+            else:
+                rgb = smp
+            color = rgb * shade[i]             # 贴图同样受光，保留立体感
+
+        # ---- 深度测试通过才写入 ----
+        sub[upd] = dep[upd]
         region = img[miny:maxy + 1, minx:maxx + 1]
         iy2, ix2 = np.where(upd)
         if np.ndim(color) == 1:
             region[iy2, ix2, :3] = color
-        else:
+        elif color.ndim == 3 and color.shape[:2] == upd.shape:
             region[iy2, ix2, :3] = color[upd]
+        else:
+            region[iy2, ix2, :3] = cols[i]
         if not alpha:
             region[iy2, ix2, 3] = 1.0
 
@@ -675,7 +902,7 @@ def load_via_assimp(path):
                 uv = np.zeros((len(v), 2))
             name = getattr(m, 'name', '') or ('mesh%d' % len(parts))
             ft = np.arange(len(v), dtype=np.int32).reshape(-1, 3)
-            parts.append((name, v, idx, uv, ft))
+            parts.append((name, v, idx, uv, ft, None))
         if not parts:
             raise RuntimeError('未在模型中检测到网格数据')
         return parts
@@ -697,9 +924,13 @@ VIEWS6 = [
 def merge_parts(parts):
     """把多个部件合并成一个整体"""
     if len(parts) == 1:
-        return parts[0][1], parts[0][2], parts[0][3], parts[0][4]
-    vs, fs, vts, fts, off_v, off_t = [], [], [], [], 0, 0
-    for name, v, f, vt, ft in parts:
+        p = parts[0]
+        return p[1], p[2], p[3], p[4], (p[5] if len(p) > 5 else None)
+    vs, fs, vts, fts, mats = [], [], [], [], []
+    off_v, off_t = 0, 0
+    for part in parts:
+        name, v, f, vt, ft = part[:5]
+        fmat = part[5] if len(part) > 5 else None
         vs.append(v)
         fs.append(f + off_v)
         vts.append(vt if vt.size else np.zeros((len(v), 2)))
@@ -707,12 +938,13 @@ def merge_parts(parts):
             fts.append(ft + (off_t if off_t else 0))
         else:
             fts.append(np.zeros_like(f))
+        mats.extend(fmat if fmat else [''] * len(f))
         off_v += len(v)
         off_t += len(vt) if vt.size else len(v)
-    return (np.vstack(vs), np.vstack(fs), np.vstack(vts), np.vstack(fts))
+    return (np.vstack(vs), np.vstack(fs), np.vstack(vts), np.vstack(fts), mats)
 
 
-def render_one(v, f, vt, ft, outdir, tex=None):
+def render_one(v, f, vt, ft, outdir, tex=None, fmat=None):
     """渲染一个网格的六视图 + 可选环视"""
     size = CFG['size']
     v = _orient(v)
@@ -730,9 +962,28 @@ def render_one(v, f, vt, ft, outdir, tex=None):
         else:
             im.save(path)
 
+    tex_arg = None
+    if tex is not None and vt is not None and ft is not None and len(ft) == len(f):
+        if isinstance(tex, dict):
+            # 多材质：面 -> 贴图槽位
+            slots, index = [], {}
+            for m in (fmat or [''] * len(f)):
+                if m not in index:
+                    index[m] = len(slots)
+                    slots.append(tex.get(m))
+            # 缺贴图的材质回退到第一张可用贴图
+            first = next((t for t in slots if t is not None), None)
+            slots = [t if t is not None else first for t in slots]
+            if first is not None:
+                ftex = np.array([index[m] for m in (fmat or [''] * len(f))], np.int32)
+                tex_arg = (slots, vt, ft, ftex)
+        else:
+            t3 = tex[:, :, :3] if (tex.ndim == 3 and tex.shape[2] > 3) else tex
+            tex_arg = ([t3], vt, ft, np.zeros(len(f), np.int32))
+
     imgs6 = []
     for name, ux, vx, dx, fu, fv, ds in VIEWS6:
-        im = render(v, f, ux, vx, dx, size, fu, fv, tex,
+        im = render(v, f, ux, vx, dx, size, fu, fv, tex_arg,
                     CFG['wire'], CFG['alpha'], CFG['persp'], d_sign=ds)
         save(name + '.png', im)
         imgs6.append(im)
@@ -753,7 +1004,7 @@ def render_one(v, f, vt, ft, outdir, tex=None):
             cy, sy = math.cos(ang), math.sin(ang)
             R = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
             vr = v @ R.T
-            im = render(vr, f, 0, 2, 1, size, False, False, tex,
+            im = render(vr, f, 0, 2, 1, size, False, False, tex_arg,
                         CFG['wire'], CFG['alpha'], CFG['persp'], d_sign=1.0)
             save('turn_%03d.png' % k, im)
             frames.append(im)
@@ -847,28 +1098,28 @@ def process(path):
 
         tex = None
         if obj_path:
-            t = find_texture(obj_path)
-            if t is not None:
+            t = find_textures(obj_path)
+            if t:
                 tex = t
-                print('  已加载材质贴图')
+                print('  已加载材质贴图 %d 张' % len(t))
 
         if CFG['split'] and len(parts) > 1:
             print('  分离输出模式：%d 个部件分别输出' % len(parts))
             sub = os.path.join(outdir, 'parts')
             os.makedirs(sub, exist_ok=True)
-            for i, (name, v, f, vt, ft) in enumerate(parts):
+            for i, part in enumerate(parts):
+                name, v, f, vt, ft = part[:5]
+                fmat = part[5] if len(part) > 5 else None
                 print('  [%d/%d] %s (%d verts)' % (i + 1, len(parts), name, len(v)))
-                t = (tex[0], vt, ft) if (tex is not None and vt.size and ft.size) else None
-                render_one(v, f, vt, ft, os.path.join(sub, '%02d_%s' % (i + 1, _safe(name))), t)
+                render_one(v, f, vt, ft, os.path.join(sub, '%02d_%s' % (i + 1, _safe(name))), tex, fmat)
             print('  输出目录：', sub)
             _finish(sub)
         else:
             if len(parts) > 1:
                 print('  检测到 %d 个部件，已合并渲染；如需分别输出请使用 -split' % len(parts))
-            v, f, vt, ft = merge_parts(parts)
+            v, f, vt, ft, fmat = merge_parts(parts)
             print('  顶点数 %d，面数 %d' % (len(v), len(f)))
-            t = (tex[0], vt, ft) if (tex is not None and vt.size and ft.size) else None
-            render_one(v, f, vt, ft, outdir, t)
+            render_one(v, f, vt, ft, outdir, tex, fmat)
             print('  输出目录：', outdir)
             _finish(outdir)
     finally:
