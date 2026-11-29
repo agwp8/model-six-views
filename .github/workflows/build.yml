@@ -1,0 +1,36 @@
+name: build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Build exe
+        run: >
+          python -m PyInstaller --noconfirm --onefile --name six-views
+          --hidden-import assimp_py views.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: six-views-win64
+          path: dist/six-views.exe
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/six-views.exe

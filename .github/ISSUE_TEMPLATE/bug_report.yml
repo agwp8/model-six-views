@@ -1,0 +1,50 @@
+name: 缺陷报告
+description: 报告解析失败、输出异常或其他错误
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: 提交前请确认已阅读 README 的「常见问题」一节。
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么，预期是什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 运行 six-views.exe 模型.fbx -size 1080
+        2. 输出为空白
+    validations:
+      required: true
+
+  - type: input
+    id: format
+    attributes:
+      label: 模型格式
+      placeholder: .obj / .fbx / .blend / .glb ...
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统
+      placeholder: Windows 10 22H2 / Windows 11 23H2
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: 控制台输出
+      description: 粘贴完整输出，可直接复制窗口文字
+      render: shell
+    validations:
+      required: false

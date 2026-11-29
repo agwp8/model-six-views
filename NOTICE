@@ -1,0 +1,31 @@
+# 六视图 / six-views
+
+Copyright 2026 agwp8
+
+本项目以 Apache License 2.0 发布（见 [LICENSE](LICENSE)）。
+
+本 NOTICE 文件列出的署名信息，依据 Apache License 2.0 第 4 条 (d) 项随分发保留。
+
+## 本项目
+
+- 名称：六视图 / six-views
+- 版权：Copyright 2026 agwp8
+- 许可：Apache License 2.0
+
+## 打包进发行版的第三方组件
+
+| 组件 | 版权 | 许可 |
+|---|---|---|
+| Python 3.11 | Copyright (c) Python Software Foundation | PSF-2.0 |
+| NumPy | Copyright (c) 2005-2024, NumPy Developers | BSD-3-Clause |
+| Pillow | Copyright (c) 2010-2024, Pillow Contributors | MIT-CMU |
+| assimp_py | Copyright (c) 2019 Ian Karanja | MIT |
+| Assimp (Open Asset Import Library) | Copyright (c) 2006-2021, assimp team | BSD-3-Clause |
+| PyInstaller bootloader | Copyright (c) 2010-2024, PyInstaller Development Team | GPL-2.0-or-later WITH Bootloader-exception |
+
+各组件的许可条款与全文见其上游仓库，另见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
+
+## 说明
+
+Assimp 采用 BSD-3-Clause，其条款要求保留版权声明与免责声明，
+且不得使用版权持有人的名称为本项目的衍生产品背书。本文件仅作署名，不构成背书。

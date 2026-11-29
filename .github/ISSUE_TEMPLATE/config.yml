@@ -1,0 +1,9 @@
+name: 其他
+description: 不属于缺陷或功能建议的其他事项
+body:
+  - type: textarea
+    id: content
+    attributes:
+      label: 内容
+    validations:
+      required: true

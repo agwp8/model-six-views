@@ -1,0 +1,27 @@
+name: 功能建议
+description: 提出新参数、新能力或改进意见
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的问题
+      description: 描述使用中不方便的地方，而不是直接给方案
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的做法
+      description: 如果有具体方案，请说明参数名与预期行为
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternative
+    attributes:
+      label: 替代方案
+      description: 你目前如何绕过这个问题
+    validations:
+      required: false
