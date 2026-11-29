@@ -381,6 +381,17 @@ See [docs/提取模型.md](docs/提取模型.md) (Chinese) for the extraction st
 
 ---
 
+
+### Inspiration
+
+- **[Baritone](https://github.com/cabaletta/baritone)** (Minecraft pathfinding mod): its
+  settings system declares type, default, range and description per option. That idea
+  shaped this project's parameter validation and automatic heuristics. No code is shared;
+  only the design approach is borrowed
+- **Stress-test cases**: several extreme cases (per-file parameter isolation in batch
+  drag-and-drop, computing heuristics on the filtered mesh, illegal values and degenerate
+  geometry) came out of discussions with Gemini
+
 ## Development
 
 This project was produced with AI assistance. Code structure, rendering
