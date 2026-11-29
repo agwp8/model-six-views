@@ -28,3 +28,6 @@ docs/demo_knot_六视图/
 # 本地测试样例（不提交）
 测试样例/
 
+dist*/
+build*/
+*.spec
