@@ -933,9 +933,9 @@ def find_textures(obj_path):
                                             max(1, int(im.height / ratio))),
                                            Image.BILINEAR)
                         if im.mode in ('RGBA', 'LA', 'P'):
-                            arr = np.asarray(im.convert('RGBA'), float) / 255.0
+                            arr = (np.asarray(im.convert('RGBA'), np.float32) / np.float32(255.0))
                         else:
-                            arr = np.asarray(im.convert('RGB'), float) / 255.0
+                            arr = (np.asarray(im.convert('RGB'), np.float32) / np.float32(255.0))
                         out[cur] = arr
                         break
                     except Exception:
@@ -1153,7 +1153,7 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
     L = np.array(CFG['light'], float)
     L = L / np.linalg.norm(L)
     shade = np.clip(np.abs(n @ L), float(CFG['ambient']), 1.0)
-    base = np.array(CFG['fg'], float) / 255.0
+    base = np.array(CFG['fg'], np.float32) / np.float32(255.0)
     cols = np.stack([shade * base[0], shade * base[1], shade * base[2]], 1)
 
     texs = vtT = ftT = ftex = None
