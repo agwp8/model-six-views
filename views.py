@@ -47,6 +47,76 @@ import tempfile
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+# ---------------------------------------------------------------- 语言
+TR_PAIRS = [
+    ('已加载配置文件', 'config loaded'),
+    ('配置文件读取失败', 'failed to read config'),
+    ('的值无效', 'has invalid value'),
+    ('无效，已忽略', 'invalid, ignored'),
+    ('为非有限值，已忽略', 'is not finite, ignored'),
+    ('超出范围，已修正为', 'out of range, clamped to'),
+    ('已关闭网格', 'grid disabled'),
+    ('无效，已恢复默认方向', 'invalid, reset to default'),
+    ('已置零', 'set to zero'),
+    ('警告：忽略', 'warning: dropped'),
+    ('个非法顶点', 'illegal vertices'),
+    ('个面', 'faces'),
+    ('个 UV 非法', 'invalid UVs'),
+    ('正在处理：', 'processing:'),
+    ('顶点数', 'vertices'),
+    ('面数', 'faces'),
+    ('六视图输出完成：', 'six views written:'),
+    ('环视输出完成，共', 'turntable frames:'),
+    ('输出目录：', 'output dir:'),
+    ('已加载材质贴图', 'textures loaded:'),
+    ('检测到', 'found'),
+    ('个部件', 'parts'),
+    ('已跳过 LOD1+', 'LOD1+ skipped'),
+    ('无可用网格，跳过该文件', 'no usable mesh, skipped'),
+    ('分离输出模式：', 'split mode:'),
+    ('个部件分别输出', 'parts written separately'),
+    ('错误：输出目录不可写', 'error: output directory is not writable'),
+    ('请用 -out 指定其他目录', 'use -out to choose another directory'),
+    ('已生成压缩包：', 'archive written:'),
+    ('压缩包生成失败', 'archive failed'),
+    ('正在通过 Blender 转换，首次执行耗时较长', 'converting via Blender (first run is slow)'),
+    ('已用内置解析器读取', 'parsed with built-in reader'),
+    ('内置解析器不支持该 .blend 版本', 'built-in reader does not support this .blend'),
+    ('改用 Blender 转换', 'switching to Blender'),
+    ('Assimp 解析失败', 'Assimp failed'),
+    ('网格：', 'grid:'),
+    ('间距', 'spacing'),
+    ('模型单位', 'model units'),
+    ('自动：面密度', 'auto: density'),
+    ('自动启发式已关闭', 'auto heuristics disabled'),
+    ('应按回车', 'press enter'),
+    ('全部处理完成', 'all done'),
+    ('处理完成', 'finished'),
+    ('个文件失败', 'file(s) failed'),
+    ('跳过（文件不存在）', 'skipped (missing)'),
+    ('已应用参数：', 'applied:'),
+    ('请输入参数后回车', 'enter options'),
+    ('留空并回车 = 仅输出六视图', 'empty = six views only'),
+    ('已合并渲染；如需分别输出请使用 -split', 'merged; use -split for separate outputs'),
+    ('张', ''),
+    ('，', ', '),
+    ('。', '.'),
+    ('：', ': '),
+    ('-split 匹配', '-split matched'),
+    ('按回车键退出', 'press enter to exit'),
+]
+
+
+def _P(*args, **kw):
+    """print 的翻译包装：-lang en 时替换中文片段"""
+    text = ' '.join(str(a) for a in args)
+    if CFG.get('lang') == 'en':
+        for zh, en in TR_PAIRS:
+            text = text.replace(zh, en)
+    import builtins
+    builtins.print(text, **kw)
+
+
 # ---------------------------------------------------------------- 参数
 CFG = {
     'turntable': 0,
@@ -83,6 +153,7 @@ CFG = {
     'grid_step': 0.0,          # 网格间距（模型单位，0=按 grid 自动）
     'grid_alpha': False,       # 网格是否画在透明背景上
     'bar': False,              # 是否绘制比例尺
+    'lang': 'zh',              # 界面语言：zh / en
     'detail': 2,               # 精细度：0=逐面精确，数字越大越快越粗
     'tex_max': 2048,           # 贴图最长边上限，超过则降采样（0=不限制）
     'no_auto': False,          # 关闭自动启发式（性能层）
@@ -110,6 +181,7 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
   -grid-step 0.5         网格间距（模型单位），优先于 -grid
   -bar                   在图上绘制比例尺（带数值与单位）
   -tex-max 2048          贴图最长边上限，超过则降采样（0=不限制）
+  -lang en               界面语言：默认 zh，英文用 en（参数表仍为中文）
   -detail 0              精细度：0=每面精确光栅化（最慢最准），
                          1/2/3/4=亚像素面走批量路径（默认 2）
   -no-auto               关闭性能启发式（不按面密度调整 -detail）
@@ -145,7 +217,7 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
 
 FLAGS = {'-gif', '-wire', '-alpha', '-persp', '-sheet', '-split', '-skip-lod', '-bar', '-auto', '-no-auto',
          '-zip', '-open', '-quiet', '-help', '-h'}
-VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', '-grid-step', '-detail', '-tex-max',
+VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', '-grid-step', '-detail', '-tex-max', '-lang',
           '-bg', '-fg', '-edge', '-margin', '-light', '-ambient', '-up',
           '-flip', '-scale', '-format', '-quality', '-out', '-gif-duration'}
 
@@ -164,9 +236,9 @@ def _config_tokens():
                     if line:
                         toks += line.split()
                 if toks:
-                    print('  已加载配置文件 %s：%s' % (fn, ' '.join(toks)))
+                    _P('  已加载配置文件 %s：%s' % (fn, ' '.join(toks)))
             except Exception as e:
-                print('  配置文件读取失败：', e)
+                _P('  配置文件读取失败：', e)
             return toks
     return []
 
@@ -205,13 +277,15 @@ def parse_args(argv):
                         CFG[key] = [int(x) for x in raw.split(',')][:3]
                     elif key == 'light':
                         CFG[key] = [float(x) for x in raw.split(',')][:3]
+                    elif key == 'lang':
+                        CFG['lang'] = 'en' if str(raw).lower().startswith('en') else 'zh'
                     elif key == 'ambient':
                         CFG[key] = float(raw)
                     else:
                         CFG[key] = raw
                     CFG['_explicit'].add(key.replace('-', '_'))
                 except Exception as e:
-                    print('  参数 %s 的值无效：%s（%s）' % (key, raw, e))
+                    _P('  参数 %s 的值无效：%s（%s）' % (key, raw, e))
                 i += 1
         elif not a.startswith('-'):
             files.append(a)
@@ -225,14 +299,14 @@ def validate_cfg():
         try:
             v = cast(CFG.get(key))
         except (TypeError, ValueError):
-            print('  参数 %s 无效，已忽略' % key)
+            _P('  参数 %s 无效，已忽略' % key)
             return None
         if isinstance(v, float) and not math.isfinite(v):
-            print('  参数 %s 为非有限值，已忽略' % key)
+            _P('  参数 %s 为非有限值，已忽略' % key)
             return None
         if v < lo or v > hi:
             fixed = min(max(v, lo), hi)
-            print('  参数 %s=%s 超出范围，已修正为 %s' % (key, v, fixed))
+            _P('  参数 %s=%s 超出范围，已修正为 %s' % (key, v, fixed))
             return fixed
         return None
 
@@ -257,7 +331,7 @@ def validate_cfg():
         if fixed is not None:
             CFG['grid_step'] = fixed
         if CFG['grid_step'] <= 0:
-            print('  参数 grid_step<=0，已关闭网格')
+            _P('  参数 grid_step<=0，已关闭网格')
             CFG['grid_step'] = 0.0
 
     try:
@@ -266,7 +340,7 @@ def validate_cfg():
                 or max(abs(x) for x in lv) < 1e-9:
             raise ValueError
     except Exception:
-        print('  参数 light 无效，已恢复默认方向')
+        _P('  参数 light 无效，已恢复默认方向')
         CFG['light'] = [0.35, 0.45, 0.82]
 
 
@@ -345,7 +419,7 @@ def apply_visual_heuristics(parts):
                 notes.append('模型接近扁平（最薄轴 < 1%%），取景比例调到 0.86')
 
     for n in notes:
-        print('  [auto] ' + n)
+        _P('  [auto] ' + n)
     return parts
 
 
@@ -396,7 +470,7 @@ def sanitize_geometry(v, f, vt=None, ft=None):
             np.where(np.isfinite(vt), vt, 0.0)) > MAX_UV).any(axis=1)
         if uv_bad.any():
             vt[uv_bad] = 0.0
-            print('  警告：%d 个 UV 非法，已置零' % int(uv_bad.sum()))
+            _P('  警告：%d 个 UV 非法，已置零' % int(uv_bad.sum()))
 
     if not bad.any():
         return v, f, vt, ft
@@ -416,7 +490,7 @@ def sanitize_geometry(v, f, vt=None, ft=None):
             f = remap[f]
             v = v[used]
 
-    print('  警告：忽略 %d 个非法顶点（NaN/Inf/超大）、%d 个面' % (n_bad, n_drop))
+    _P('  警告：忽略 %d 个非法顶点（NaN/Inf/超大）、%d 个面' % (n_bad, n_drop))
     return v, f, vt, ft
 
 
@@ -706,16 +780,16 @@ def _remember_blender(path):
                 f.write('\n')
             f.write('\n# 以下由程序自动添加\n')
             f.write(line + '\n')
-        print('  已写入配置：%s' % target)
+        _P('  已写入配置：%s' % target)
     except Exception as e:
-        print('  写入配置失败：%s' % e)
+        _P('  写入配置失败：%s' % e)
 
 
 def ask_blender_path():
     """交互询问 blender.exe 路径"""
-    print()
-    print('  需要 Blender 才能读取 .blend 文件，但未能自动找到。')
-    print('  请输入 blender.exe 的完整路径（直接回车则放弃）：')
+    _P()
+    _P('  需要 Blender 才能读取 .blend 文件，但未能自动找到。')
+    _P('  请输入 blender.exe 的完整路径（直接回车则放弃）：')
     try:
         ans = input('  > ').strip().strip('"').strip("'")
     except EOFError:
@@ -723,14 +797,14 @@ def ask_blender_path():
     if not ans:
         return None
     if not os.path.exists(ans):
-        print('  路径不存在：%s' % ans)
+        _P('  路径不存在：%s' % ans)
         return None
     if os.path.isdir(ans):
         cand = os.path.join(ans, 'blender.exe')
         if os.path.exists(cand):
             ans = cand
         else:
-            print('  该目录下没有 blender.exe')
+            _P('  该目录下没有 blender.exe')
             return None
     _remember_blender(ans)
     return ans
@@ -752,7 +826,7 @@ def convert_with_blender(src):
     script = os.path.join(tmpdir, 'conv.py')
     with open(script, 'w', encoding='utf-8') as f:
         f.write(BLENDER_SCRIPT)
-    print('  正在通过 Blender 转换，首次执行耗时较长')
+    _P('  正在通过 Blender 转换，首次执行耗时较长')
     r = subprocess.run([bl, '-b', '--factory-startup', '--python', script, '--', src, dst],
                        capture_output=True, timeout=600)
     out = (r.stdout or b'').decode('utf-8', 'replace')
@@ -771,7 +845,7 @@ def convert_with_blender(src):
                 elif system == 'IMPERIAL':
                     CFG['_unit'] = 'ft'
             continue
-        print('  ' + info)
+        _P('  ' + info)
 
     if not os.path.exists(dst):
         raw = (r.stderr or r.stdout or b'')
@@ -1448,7 +1522,7 @@ def render_one(v, f, vt, ft, outdir, tex=None, fmat=None):
                     CFG['wire'], CFG['alpha'], CFG['persp'], d_sign=ds)
         save(name + '.png', im)
         imgs6.append(im)
-    print('  六视图输出完成：%s' % os.path.basename(outdir))
+    _P('  六视图输出完成：%s' % os.path.basename(outdir))
 
     if CFG['sheet']:
         _b = [int(x) for x in CFG['bg']]
@@ -1470,7 +1544,7 @@ def render_one(v, f, vt, ft, outdir, tex=None, fmat=None):
                         CFG['wire'], CFG['alpha'], CFG['persp'], d_sign=1.0)
             save('turn_%03d.png' % k, im)
             frames.append(im)
-        print('  环视输出完成，共 %d 张' % n)
+        _P('  环视输出完成，共 %d 张' % n)
         if CFG['gif']:
             if CFG['alpha']:
                 bg = Image.new('RGBA', frames[0].size, (26, 26, 30, 255))
@@ -1478,7 +1552,7 @@ def render_one(v, f, vt, ft, outdir, tex=None, fmat=None):
             dur = int(CFG.get('gif_duration') or 0) or int(1000 / min(n, 20))
             frames[0].save(os.path.join(outdir, 'turntable.gif'), save_all=True,
                            append_images=frames[1:], duration=dur, loop=0)
-            print('  turntable.gif ok')
+            _P('  turntable.gif ok')
 
 
 def _safe(name):
@@ -1488,8 +1562,8 @@ def _safe(name):
 
 
 def process(path):
-    print('=' * 56)
-    print('正在处理：', os.path.basename(path))
+    _P('=' * 56)
+    _P('正在处理：', os.path.basename(path))
     tmpdir = None
     # 每文件基线：启发式只会改动本文件这一次，不影响后续文件
     base_cfg = dict(CFG)
@@ -1503,16 +1577,16 @@ def process(path):
             # 先试内置 Assimp（适用于 Blender <= 2.79 的文件），失败再调 Blender
             try:
                 parts = load_via_assimp(path)
-                print('  已用内置解析器读取（Blender <= 2.79 格式），无需 Blender')
+                _P('  已用内置解析器读取（Blender <= 2.79 格式），无需 Blender')
             except Exception:
-                print('  内置解析器不支持该 .blend 版本（Blender 2.80 及以上），改用 Blender 转换')
+                _P('  内置解析器不支持该 .blend 版本（Blender 2.80 及以上），改用 Blender 转换')
                 obj_path, tmpdir = convert_with_blender(path)
                 parts = load_obj(obj_path)
         else:
             try:
                 parts = load_via_assimp(path)
             except Exception as e:
-                print('  Assimp 解析失败（%s），改用 Blender 转换' % e)
+                _P('  Assimp 解析失败（%s），改用 Blender 转换' % e)
                 obj_path, tmpdir = convert_with_blender(path)
                 parts = load_obj(obj_path)
 
@@ -1523,22 +1597,22 @@ def process(path):
 
         if len(parts) > 1:
             names = [p[0] for p in parts]
-            print('  检测到 %d 个部件：%s%s' % (len(names), ', '.join(names[:12]),
+            _P('  检测到 %d 个部件：%s%s' % (len(names), ', '.join(names[:12]),
                                         ' ...' if len(names) > 12 else ''))
         if CFG['only']:
             keys = str(CFG['only']).split(',')
             parts = [p for p in parts if _match(p[0], keys)]
-            print('  -only "%s" 匹配 %d 个部件' % (CFG['only'], len(parts)))
+            _P('  -only "%s" 匹配 %d 个部件' % (CFG['only'], len(parts)))
         if CFG['hide']:
             keys = str(CFG['hide']).split(',')
             parts = [p for p in parts if not _match(p[0], keys)]
-            print('  -hide "%s" 排除后剩余 %d 个部件' % (CFG['hide'], len(parts)))
+            _P('  -hide "%s" 排除后剩余 %d 个部件' % (CFG['hide'], len(parts)))
         if CFG['skiplod']:
             parts = [p for p in parts if not re.search(r'LOD[1-9]', p[0], re.I)]
-            print('  已跳过 LOD1+，剩余 %d 个部件' % len(parts))
+            _P('  已跳过 LOD1+，剩余 %d 个部件' % len(parts))
         parts = apply_visual_heuristics(parts)
         if not parts:
-            print('  无可用网格，跳过该文件')
+            _P('  无可用网格，跳过该文件')
             return
 
         base = os.path.splitext(os.path.basename(path))[0]
@@ -1549,17 +1623,17 @@ def process(path):
         outdir = long_path(outdir)
         ok_dir, err = ensure_dir(outdir)
         if not ok_dir:
-            print('  错误：输出目录不可写 —— %s' % err)
-            print('  请用 -out 指定其他目录，例如：-out D:\\输出')
+            _P('  错误：输出目录不可写 —— %s' % err)
+            _P('  请用 -out 指定其他目录，例如：-out D:\\输出')
             return False
 
         def _finish(d):
             if CFG.get('zip'):
                 try:
                     shutil.make_archive(d.rstrip('\\/'), 'zip', d)
-                    print('  已生成压缩包：', d.rstrip('\\/') + '.zip')
+                    _P('  已生成压缩包：', d.rstrip('\\/') + '.zip')
                 except Exception as e:
-                    print('  压缩包生成失败：', e)
+                    _P('  压缩包生成失败：', e)
             if CFG.get('open'):
                 try:
                     os.startfile(d)
@@ -1571,10 +1645,10 @@ def process(path):
             t = find_textures(obj_path)
             if t:
                 tex = t
-                print('  已加载材质贴图 %d 张' % len(t))
+                _P('  已加载材质贴图 %d 张' % len(t))
 
         if CFG['split'] and len(parts) > 1:
-            print('  分离输出模式：%d 个部件分别输出' % len(parts))
+            _P('  分离输出模式：%d 个部件分别输出' % len(parts))
             sub = os.path.join(outdir, 'parts')
             os.makedirs(sub, exist_ok=True)
             for i, part in enumerate(parts):
@@ -1583,31 +1657,31 @@ def process(path):
                 v, f, vt, ft = sanitize_geometry(v, f, vt, ft)
                 if len(f) == 0:
                     continue
-                print('  [%d/%d] %s (%d verts)' % (i + 1, len(parts), name, len(v)))
+                _P('  [%d/%d] %s (%d verts)' % (i + 1, len(parts), name, len(v)))
                 render_one(v, f, vt, ft, os.path.join(sub, '%02d_%s' % (i + 1, _safe(name))), tex, fmat)
-            print('  输出目录：', sub)
+            _P('  输出目录：', sub)
             _finish(sub)
         else:
             if len(parts) > 1:
-                print('  检测到 %d 个部件，已合并渲染；如需分别输出请使用 -split' % len(parts))
+                _P('  检测到 %d 个部件，已合并渲染；如需分别输出请使用 -split' % len(parts))
             v, f, vt, ft, fmat = merge_parts(parts)
             n_before = len(f)
             v, f, vt, ft = sanitize_geometry(v, f, vt, ft)
             if len(f) == 0:
-                print('  无有效几何，跳过该文件')
+                _P('  无有效几何，跳过该文件')
                 return
             if fmat is not None and len(fmat) != len(f):
                 fmat = None
             if CFG.get('grid_step'):
                 unit = CFG.get('_unit') or '模型单位'
-                print('  网格：间距 %.4g %s' % (float(CFG['grid_step']), unit))
+                _P('  网格：间距 %.4g %s' % (float(CFG['grid_step']), unit))
             elif CFG.get('grid'):
                 span = float(np.max(v.max(0) - v.min(0))) if len(v) else 0.0
                 n = max(1, int(CFG.get('grid') or 1))
                 unit = CFG.get('_unit') or '模型单位'
-                print('  网格：%d 格，间距 %.4g %s（模型最长边 %.4g）'
+                _P('  网格：%d 格，间距 %.4g %s（模型最长边 %.4g）'
                       % (n, span / n, unit, span))
-            print('  顶点数 %d，面数 %d' % (len(v), len(f)))
+            _P('  顶点数 %d，面数 %d' % (len(v), len(f)))
 
             # 自动启发式：只调性能参数，不改输出语义
             if not CFG.get('no_auto') and not CFG.get('_detail_set'):
@@ -1622,16 +1696,16 @@ def process(path):
                     det = 2
                 if det != CFG['detail']:
                     CFG['detail'] = det
-                    print('  自动：面密度 %.2f/像素，-detail 设为 %d（-no-auto 可关闭）'
+                    _P('  自动：面密度 %.2f/像素，-detail 设为 %d（-no-auto 可关闭）'
                           % (density, det))
             if CFG.get('no_auto'):
-                print('  自动启发式已关闭')
+                _P('  自动启发式已关闭')
             render_one(v, f, vt, ft, outdir, tex, fmat)
-            print('  输出目录：', outdir)
+            _P('  输出目录：', outdir)
             _finish(outdir)
         return True
     except Exception as e:
-        print('  处理失败：', e)
+        _P('  处理失败：', e)
         return False
     finally:
         if tmpdir and os.path.isdir(tmpdir):
@@ -1640,7 +1714,9 @@ def process(path):
         CFG.update(base_cfg)
 
 
-def pause(msg='按回车键退出……'):
+def pause(msg=None):
+    if msg is None:
+        msg = 'press enter to exit' if CFG.get('lang') == 'en' else '按回车键退出……'
     try:
         input(msg)
     except EOFError:
@@ -1679,47 +1755,47 @@ def main():
     files = parse_args(sys.argv[1:])
     validate_cfg()
     if CFG.get('help'):
-        print(__doc__)
-        print(PARAM_TABLE)
+        _P(__doc__)
+        _P(PARAM_TABLE)
         pause()
         return
     if CFG.get('quiet'):
         sys.stdout = open(os.devnull, 'w', encoding='utf-8')
     if not files:
-        print(__doc__)
+        _P(__doc__)
         pause()
         return
 
     # 纯拖拽（没写参数、配置也没改）→ 列参数表让人自己填
     if _cfg_is_default():
-        print()
-        print('已接收文件 %d 个：%s' % (len(files), ', '.join(os.path.basename(f) for f in files)))
-        print('-' * 60)
-        print(PARAM_TABLE)
-        print('-' * 60)
+        _P()
+        _P('已接收文件 %d 个：%s' % (len(files), ', '.join(os.path.basename(f) for f in files)))
+        _P('-' * 60)
+        _P(PARAM_TABLE)
+        _P('-' * 60)
         try:
             ans = input('请输入参数后回车（留空并回车 = 仅输出六视图）> ').strip()
         except EOFError:
             ans = ''
         if ans:
             parse_args(ans.split())
-            print('已应用参数：%s' % ans)
+            _P('已应用参数：%s' % ans)
     failed = 0
     for f in files:
         if not os.path.isfile(f):
-            print('  跳过（文件不存在）：', f)
+            _P('  跳过（文件不存在）：', f)
             failed += 1
             continue
         try:
             if process(f) is False:
                 failed += 1
         except Exception as e:
-            print('  处理失败：', e)
+            _P('  处理失败：', e)
             failed += 1
     if failed:
-        print('\n处理完成，%d 个文件失败。' % failed)
+        _P('\n处理完成，%d 个文件失败。' % failed)
     else:
-        print('\n全部处理完成。')
+        _P('\n全部处理完成。')
     pause()
     return 0 if failed == 0 else 1
 
