@@ -28,6 +28,19 @@ no OpenGL and no Blender are required for `.obj` / `.fbx` / `.glb` / `.dae` /
 
 Only the six views are produced by default. Everything else is opt-in.
 
+## Features
+
+- **Six views**: front / back / left / right / top / bottom, orthographic, auto-framed
+- **Turntable**: `-turntable` frames, `-gif` animation
+- **Multi-part**: `-split`, `-only` / `-hide` filtering, `-skip-lod`
+- **Appearance**: colors, light direction, ambient, framing margin, wireframe, alpha, perspective
+- **Output**: size, png/jpg/webp, quality, directory, zip, auto-open
+- **Reference grid**: `-grid` / `-grid-step`, real units from `.blend`
+- **Scale bar**: `-bar`, aligned to the grid with value and unit
+- **Performance**: `-detail` precision, `-tex-max` texture cap, sub-pixel batching
+- **Heuristics**: `-auto` (experimental visual), density-based `-detail` (`-no-auto` opts out)
+
+
 > The output folder suffix is localized (`_六视图`). Change `SUFFIX` in
 > `views.py` if you prefer an ASCII name.
 
@@ -310,7 +323,7 @@ case; lowering `-size` to 512 usually halves the time.
 
 **Texture memory**: three 8K textures (8192×8192) expand to about 6.9 GB of float
 arrays. The default `-tex-max 2048` downscales them first and brings the peak to
-roughly 0.7 GB with no visible difference (output is 720 px by default).
+roughly 0.7 GB (textures are kept as float32) with no visible difference (output is 720 px by default).
 
 ```
 3×8K textures, -size 512
