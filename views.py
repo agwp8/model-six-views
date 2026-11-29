@@ -79,6 +79,10 @@ CFG = {
     'gif_duration': 0,         # GIF 每帧毫秒，0=自动
     'quiet': False,            # 安静模式
     'help': False,             # 打印帮助后退出
+    'grid': 0,                 # 参考网格帧数（0=关闭）
+    'grid_step': 0.0,          # 网格间距（模型单位，0=按 grid 自动）
+    'grid_alpha': False,       # 网格是否画在透明背景上
+    '_unit': '',               # 源文件单位说明（如 m / 单位）
 }
 
 DEFAULT_CFG = dict(CFG)
@@ -95,6 +99,8 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
   -persp                 轻微透视（默认正交）
   -size 1080             单图边长（像素），默认 720
   -sheet                 额外输出 2x3 拼图
+  -grid 10               背景参考网格，10 格
+  -grid-step 0.5         网格间距（模型单位），优先于 -grid
   -enc gbk               文本编码：auto / utf8 / gbk，默认 auto
 
   ── 外观 ──
@@ -124,7 +130,7 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
 
 FLAGS = {'-gif', '-wire', '-alpha', '-persp', '-sheet', '-split', '-skip-lod',
          '-zip', '-open', '-quiet', '-help', '-h'}
-VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc',
+VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', '-grid-step',
           '-bg', '-fg', '-edge', '-margin', '-light', '-ambient', '-up',
           '-flip', '-scale', '-format', '-quality', '-out', '-gif-duration'}
 
@@ -162,7 +168,10 @@ def parse_args(argv):
             if i + 1 < len(argv):
                 raw = argv[i + 1]
                 try:
-                    if key in ('turntable', 'size', 'quality', 'gif-duration'):
+                    if key in ('turntable', 'size', 'quality', 'gif-duration', 'grid'):
+                        CFG[key] = int(raw)
+                    elif key == 'grid-step':
+                        CFG['grid_step'] = float(raw)
                         CFG[key.replace('-', '_')] = int(raw)
                     elif key in ('margin', 'scale'):
                         CFG[key] = float(raw)
@@ -318,6 +327,11 @@ src, dst = argv[0], argv[1]
 outdir = os.path.dirname(dst)
 
 print("[views] Blender", bpy.app.version_string)
+try:
+    us = bpy.context.scene.unit_settings
+    print("[views] units %s %.9g" % (us.system, us.scale_length))
+except Exception:
+    pass
 
 # ---------- 1. 载入 ----------
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -515,8 +529,21 @@ def convert_with_blender(src):
                        capture_output=True, timeout=600)
     out = (r.stdout or b'').decode('utf-8', 'replace')
     for line in out.splitlines():
-        if '[views]' in line:
-            print('  ' + line.split('[views]', 1)[1].strip())
+        if '[views]' not in line:
+            continue
+        info = line.split('[views]', 1)[1].strip()
+        if info.startswith('units '):
+            parts = info.split()
+            if len(parts) >= 3:
+                system, scale = parts[1], parts[2]
+                if system == 'METRIC' and abs(float(scale) - 1.0) < 1e-9:
+                    CFG['_unit'] = 'm'
+                elif system == 'METRIC':
+                    CFG['_unit'] = 'm（1 单位 = %s 米）' % scale
+                elif system == 'IMPERIAL':
+                    CFG['_unit'] = 'ft'
+            continue
+        print('  ' + info)
 
     if not os.path.exists(dst):
         raw = (r.stderr or r.stdout or b'')
@@ -710,6 +737,35 @@ def _orient(v):
     return v
 
 
+def _draw_grid(img, size, step_px):
+    """在背景上画等距网格，对齐到视图中心（即模型包围盒中心）"""
+    if step_px < 4:
+        return
+    base = np.array(CFG['bg'], float) / 255.0
+    col = np.clip(base * 1.75 + 0.035, 0, 1)
+    axis = np.clip(base * 2.6 + 0.10, 0, 1)
+    c = size / 2.0
+    k = 0
+    while c + k * step_px <= size or c - k * step_px >= 0:
+        x = int(round(c + k * step_px))
+        if 0 <= x < size:
+            img[:, x, :3] = axis if k == 0 else col
+        if k:
+            x2 = int(round(c - k * step_px))
+            if 0 <= x2 < size:
+                img[:, x2, :3] = col
+        y = int(round(c + k * step_px))
+        if 0 <= y < size:
+            img[y, :, :3] = axis if k == 0 else col
+        if k:
+            y2 = int(round(c - k * step_px))
+            if 0 <= y2 < size:
+                img[y2, :, :3] = col
+        k += 1
+        if k * step_px > size:
+            break
+
+
 # ---------------------------------------------------------------- 渲染
 def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
            textured=None, wire=False, alpha=False, persp=False, d_sign=1.0):
@@ -731,6 +787,13 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
     img = np.zeros((size, size, 4), float)
     img[:, :, :3] = np.array(CFG['bg'], float) / 255.0
     img[:, :, 3] = 0.0 if alpha else 1.0
+    if CFG.get('grid') or CFG.get('grid_step'):
+        step_world = float(CFG.get('grid_step') or 0)
+        if step_world > 0:
+            _draw_grid(img, size, step_world * scale)
+        else:
+            _draw_grid(img, size, size / max(1, int(CFG.get('grid') or 1)))
+
     zb = np.full((size, size), -1e18)
 
     a, b, c = f[:, 0], f[:, 1], f[:, 2]
@@ -990,7 +1053,8 @@ def render_one(v, f, vt, ft, outdir, tex=None, fmat=None):
     print('  六视图输出完成：%s' % os.path.basename(outdir))
 
     if CFG['sheet']:
-        bg = (0, 0, 0, 0) if CFG['alpha'] else (26, 26, 30, 255)
+        _b = [int(x) for x in CFG['bg']]
+        bg = (0, 0, 0, 0) if CFG['alpha'] else (_b[0], _b[1], _b[2], 255)
         sh = Image.new('RGBA', (size * 3, size * 2), bg)
         for i, im in enumerate(imgs6):
             sh.paste(im, ((i % 3) * size, (i // 3) * size), im)
@@ -1118,6 +1182,15 @@ def process(path):
             if len(parts) > 1:
                 print('  检测到 %d 个部件，已合并渲染；如需分别输出请使用 -split' % len(parts))
             v, f, vt, ft, fmat = merge_parts(parts)
+            if CFG.get('grid_step'):
+                unit = CFG.get('_unit') or '模型单位'
+                print('  网格：间距 %.4g %s' % (float(CFG['grid_step']), unit))
+            elif CFG.get('grid'):
+                span = float(np.max(v.max(0) - v.min(0))) if len(v) else 0.0
+                n = max(1, int(CFG.get('grid') or 1))
+                unit = CFG.get('_unit') or '模型单位'
+                print('  网格：%d 格，间距 %.4g %s（模型最长边 %.4g）'
+                      % (n, span / n, unit, span))
             print('  顶点数 %d，面数 %d' % (len(v), len(f)))
             render_one(v, f, vt, ft, outdir, tex, fmat)
             print('  输出目录：', outdir)
