@@ -45,7 +45,7 @@ import subprocess
 import tempfile
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 # ---------------------------------------------------------------- 参数
 CFG = {
@@ -82,6 +82,12 @@ CFG = {
     'grid': 0,                 # 参考网格帧数（0=关闭）
     'grid_step': 0.0,          # 网格间距（模型单位，0=按 grid 自动）
     'grid_alpha': False,       # 网格是否画在透明背景上
+    'bar': False,              # 是否绘制比例尺
+    'detail': 2,               # 精细度：0=逐面精确，数字越大越快越粗
+    'no_auto': False,          # 关闭自动启发式（性能层）
+    'auto': False,             # 实验性视觉启发式（默认关闭）
+    '_explicit': set(),        # 用户显式指定的参数名
+    '_detail_set': False,      # 用户是否显式指定了 -detail
     '_unit': '',               # 源文件单位说明（如 m / 单位）
 }
 
@@ -101,6 +107,13 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
   -sheet                 额外输出 2x3 拼图
   -grid 10               背景参考网格，10 格
   -grid-step 0.5         网格间距（模型单位），优先于 -grid
+  -bar                   在图上绘制比例尺（带数值与单位）
+  -detail 0              精细度：0=每面精确光栅化（最慢最准），
+                         1/2/3/4=亚像素面走批量路径（默认 2）
+  -no-auto               关闭性能启发式（不按面密度调整 -detail）
+  -auto                  启用实验性视觉启发式：
+                         低模加线框、高模降环境光、识别 Y 轴朝上、
+                         自动跳过 LOD、剔除碰撞盒、扁平模型调整取景
   -enc gbk               文本编码：auto / utf8 / gbk，默认 auto
 
   ── 外观 ──
@@ -128,9 +141,9 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
 示例：  -split -skip-lod -size 1080
 '''
 
-FLAGS = {'-gif', '-wire', '-alpha', '-persp', '-sheet', '-split', '-skip-lod',
+FLAGS = {'-gif', '-wire', '-alpha', '-persp', '-sheet', '-split', '-skip-lod', '-bar', '-auto', '-no-auto',
          '-zip', '-open', '-quiet', '-help', '-h'}
-VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', '-grid-step',
+VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', '-grid-step', '-detail',
           '-bg', '-fg', '-edge', '-margin', '-light', '-ambient', '-up',
           '-flip', '-scale', '-format', '-quality', '-out', '-gif-duration'}
 
@@ -157,19 +170,31 @@ def _config_tokens():
 
 
 def parse_args(argv):
+    CFG['_explicit'] = set()
     argv = _config_tokens() + list(argv)
     files, i = [], 0
     while i < len(argv):
         a = argv[i]
+        if a == '-auto':
+            CFG['auto'] = True
+            i += 1
+            continue
+        if a == '-no-auto':
+            CFG['no_auto'] = True
+            i += 1
+            continue
         if a in FLAGS:
             CFG[a[1:].replace('-', '')] = True
+            CFG['_explicit'].add(a[1:].replace('-', ''))
         elif a in VALUED:
             key = a[1:]
             if i + 1 < len(argv):
                 raw = argv[i + 1]
                 try:
-                    if key in ('turntable', 'size', 'quality', 'gif-duration', 'grid'):
+                    if key in ('turntable', 'size', 'quality', 'gif-duration', 'grid', 'detail'):
                         CFG[key] = int(raw)
+                        if key == 'detail':
+                            CFG['_detail_set'] = True
                     elif key == 'grid-step':
                         CFG['grid_step'] = float(raw)
                     elif key in ('margin', 'scale'):
@@ -182,6 +207,7 @@ def parse_args(argv):
                         CFG[key] = float(raw)
                     else:
                         CFG[key] = raw
+                    CFG['_explicit'].add(key.replace('-', '_'))
                 except Exception as e:
                     print('  参数 %s 的值无效：%s（%s）' % (key, raw, e))
                 i += 1
@@ -189,6 +215,173 @@ def parse_args(argv):
             files.append(a)
         i += 1
     return files
+
+
+def validate_cfg():
+    """把越界或非法的参数修正到合理范围，并提示"""
+    def clamp(key, lo, hi, cast=float):
+        try:
+            v = cast(CFG.get(key))
+        except (TypeError, ValueError):
+            print('  参数 %s 无效，已忽略' % key)
+            return None
+        if isinstance(v, float) and not math.isfinite(v):
+            print('  参数 %s 为非有限值，已忽略' % key)
+            return None
+        if v < lo or v > hi:
+            fixed = min(max(v, lo), hi)
+            print('  参数 %s=%s 超出范围，已修正为 %s' % (key, v, fixed))
+            return fixed
+        return None
+
+    for key, lo, hi, cast in (('size', 16, 8192, int),
+                              ('margin', 0.05, 1.0, float),
+                              ('scale', 0.001, 1000.0, float),
+                              ('quality', 1, 100, int),
+                              ('ambient', 0.0, 1.0, float),
+                              ('turntable', 0, 720, int)):
+        fixed = clamp(key, lo, hi, cast)
+        if fixed is not None:
+            CFG[key] = fixed
+
+    # grid 默认 0 表示关闭，只有显式启用时才校验下限
+    if CFG.get('grid'):
+        fixed = clamp('grid', 1, 2000, int)
+        if fixed is not None:
+            CFG['grid'] = fixed
+
+    if CFG.get('grid_step'):
+        fixed = clamp('grid_step', 0.0, 1e9, float)
+        if fixed is not None:
+            CFG['grid_step'] = fixed
+        if CFG['grid_step'] <= 0:
+            print('  参数 grid_step<=0，已关闭网格')
+            CFG['grid_step'] = 0.0
+
+    try:
+        lv = [float(x) for x in CFG.get('light')]
+        if len(lv) != 3 or not all(math.isfinite(x) for x in lv) \
+                or max(abs(x) for x in lv) < 1e-9:
+            raise ValueError
+    except Exception:
+        print('  参数 light 无效，已恢复默认方向')
+        CFG['light'] = [0.35, 0.45, 0.82]
+
+
+HELPER_WORDS = ('collider', 'collision', 'shadow', 'proxy', 'hitbox',
+                'ucx_', 'ubx_', 'usp_', 'navmesh', 'occluder')
+LOD_RE = re.compile(r'(?i)(?:^|[^a-z])lod[ _-]?(\d+)')
+UP_HINTS = ('head', 'hair', 'face', 'shoe', 'boot', 'roof', 'wheel', 'leg',
+            'arm', 'body', 'torso', 'head_', '_head')
+
+
+def apply_visual_heuristics(parts):
+    """实验性视觉启发式：只在 -auto 且用户未显式指定时生效
+
+    返回过滤后的 parts 列表；同时可能修改 CFG（wire/ambient/up/margin/turntable）
+    """
+    if not CFG.get('auto') or CFG.get('no_auto'):
+        return parts
+
+    explicit = CFG.get('_explicit') or set()
+    notes = []
+
+    # ---- LOD：同时存在 LOD0 与 LOD1+ 时自动跳过 ----
+    names = [p[0] for p in parts]
+    has_lod0 = any((m and int(m.group(1)) == 0) for m in
+                   (LOD_RE.search(n) for n in names))
+    has_upper = any((m and int(m.group(1)) >= 1) for m in
+                    (LOD_RE.search(n) for n in names))
+    if has_lod0 and has_upper and 'skiplod' not in explicit and 'only' not in explicit:
+        before = len(parts)
+        parts = [p for p in parts
+                 if not (LOD_RE.search(p[0]) and int(LOD_RE.search(p[0]).group(1)) >= 1)]
+        if len(parts) != before:
+            notes.append('检测到 LOD0 与 LOD1+，已跳过 %d 个低精度部件' % (before - len(parts)))
+
+    # ---- 辅助体：碰撞盒 / 阴影代理等，且仍有正常网格 ----
+    if len(parts) > 1 and 'only' not in explicit and 'hide' not in explicit:
+        keep = [i for i, p in enumerate(parts)
+                if not any(w in p[0].lower() for w in HELPER_WORDS)]
+        if keep and len(keep) < len(parts):
+            notes.append('已剔除 %d 个辅助网格（碰撞/阴影/代理）' % (len(parts) - len(keep)))
+            parts = [parts[i] for i in keep]
+
+    # ---- 面数相关：低模加线框、高模降环境光 ----
+    tris = sum(len(p[2]) for p in parts)
+    if tris < 1000 and 'wire' not in explicit and not CFG.get('wire'):
+        CFG['wire'] = True
+        notes.append('低模（%d 面），已自动加线框便于看布线（-wire）' % tris)
+
+    if tris > 300000 and 'ambient' not in explicit:
+        CFG['ambient'] = 0.08
+        notes.append('高模（%d 面），已降低环境光到 0.08 增强明暗对比' % tris)
+        if CFG.get('turntable') and CFG['turntable'] > 24:
+            CFG['turntable'] = 12
+            notes.append('环视帧数已从 %d 降到 12（面数过多）' % 24)
+
+    # ---- 朝向：Y 轴跨度明显大于 Z，且有直立特征 ----
+    if 'up' not in explicit:
+        allv = np.vstack([p[1] for p in parts if len(p[1])]) if parts else None
+        if allv is not None and len(allv):
+            span = allv.max(0) - allv.min(0)
+            sx, sy, sz = float(span[0]), float(span[1]), float(span[2])
+            hint = any(h in n.lower() for n in names for h in UP_HINTS)
+            if sy > sz * 1.2 and sy > sx * 1.2 and (hint or sy > max(sx, sz) * 1.6):
+                CFG['up'] = 'y'
+                notes.append('检测到 Y 轴朝上（高度 %.2f vs 深度 %.2f），已应用 -up y'
+                             % (sy, sz))
+
+    # ---- 扁平/细长模型：加大取景余量 ----
+    if 'margin' not in explicit:
+        allv = np.vstack([p[1] for p in parts if len(p[1])]) if parts else None
+        if allv is not None and len(allv):
+            span = allv.max(0) - allv.min(0)
+            mx = float(span.max())
+            if mx > 0 and float(span.min()) < mx * 0.01:
+                CFG['margin'] = 0.86
+                notes.append('模型接近扁平（最薄轴 < 1%%），取景比例调到 0.86')
+
+    for n in notes:
+        print('  [auto] ' + n)
+    return parts
+
+
+MAX_COORD = 1e9      # 建模里不可能有十亿单位以上的坐标
+MAX_UV = 1e6         # UV 允许平铺，但不能是无意义的天文数字
+
+
+def sanitize_geometry(v, f, vt=None, ft=None):
+    """剔除非法顶点：NaN / Inf / 绝对值过大；同时清理非法 UV
+
+    返回清洗后的 (v, f, vt, ft)。顶点本身保留（只是不参与面），
+    这样可以避免重编号带来的额外开销。
+    """
+    if len(v) == 0 or len(f) == 0:
+        return v, f, vt, ft
+
+    finite = np.isfinite(v).all(axis=1)
+    huge = (np.abs(np.where(finite[:, None], v, 0.0)) > MAX_COORD).any(axis=1)
+    bad = ~finite | huge
+
+    if vt is not None and len(vt):
+        vt = np.asarray(vt, float)
+        uv_bad = ~np.isfinite(vt).all(axis=1) | (np.abs(
+            np.where(np.isfinite(vt), vt, 0.0)) > MAX_UV).any(axis=1)
+        if uv_bad.any():
+            vt[uv_bad] = 0.0
+            print('  警告：%d 个 UV 非法，已置零' % int(uv_bad.sum()))
+
+    if not bad.any():
+        return v, f, vt, ft
+
+    drop = bad[f].any(axis=1)
+    n_bad, n_drop = int(bad.sum()), int(drop.sum())
+    f = f[~drop]
+    if ft is not None and len(ft) == drop.shape[0]:
+        ft = ft[~drop]
+    print('  警告：忽略 %d 个非法顶点（NaN/Inf/超大）、%d 个面' % (n_bad, n_drop))
+    return v, f, vt, ft
 
 
 # ---------------------------------------------------------------- Blender 桥
@@ -736,6 +929,104 @@ def _orient(v):
     return v
 
 
+def _load_font(px):
+    """找一个可用的 TrueType 字体，找不到就退回 PIL 默认位图字体"""
+    import platform
+    cands = []
+    if platform.system() == 'Windows':
+        cands += [r'C:\Windows\Fonts\msyh.ttc', r'C:\Windows\Fonts\segoeui.ttf',
+                  r'C:\Windows\Fonts\arial.ttf']
+    elif platform.system() == 'Darwin':
+        cands += ['/System/Library/Fonts/Supplemental/Arial.ttf',
+                  '/System/Library/Fonts/Helvetica.ttc']
+    else:
+        cands += ['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+                  '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf']
+    for c in cands:
+        try:
+            if os.path.exists(c):
+                return ImageFont.truetype(c, px)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default()
+    except Exception:
+        return None
+
+
+def _nice_length(raw):
+    """把任意长度吸附到 1/2/5 x 10^k"""
+    if raw <= 0:
+        return 1.0, 1
+    exp = math.floor(math.log10(raw))
+    base = 10.0 ** exp
+    for m in (1, 2, 5):
+        if raw <= m * base:
+            return m * base, 0 if m == 1 else (1 if m in (2, 5) else 2)
+    return 10 * base, 0
+
+
+def _draw_bar(img, size, scale, grid_px=0.0):
+    """左下角画比例尺；有网格时对齐到格线
+
+    scale    : 每世界单位对应像素数
+    grid_px  : 网格线像素间距（0 表示无网格）
+    """
+    if scale <= 0:
+        return
+    target_px = size * 0.22
+
+    if grid_px >= 8:
+        # 对齐网格：长度取整数格，起点落在格线上
+        n = max(1, int(round(target_px / grid_px)))
+        bar_px = n * grid_px
+        length = bar_px / scale
+        prec = 0 if abs(length - round(length)) < 1e-9 else 2
+        k = int(math.ceil((size * 0.06 - size / 2) / grid_px))
+        x0 = int(round(size / 2 + k * grid_px))
+        m = int(round((size * 0.93 - size / 2) / grid_px))
+        y0 = int(round(size / 2 + m * grid_px))
+    else:
+        length, prec = _nice_length(target_px / scale)
+        bar_px = length * scale
+        x0 = int(size * 0.06)
+        y0 = int(size * 0.93)
+
+    if bar_px < 20 or bar_px > size * 0.6:
+        return
+    x1 = int(x0 + bar_px)
+    th = max(2, int(size * 0.005))
+    tick = max(6, int(size * 0.02))
+
+    col = np.array([0.92, 0.92, 0.95])
+    shade = np.array([0.05, 0.05, 0.06])
+
+    # 底衬（保证在浅色/透明背景上也看得清）
+    pad = int(size * 0.012)
+    img[max(0, y0 - tick - pad):min(size, y0 + th + pad),
+        max(0, x0 - pad):min(size, x1 + pad), :3] *= 0.25
+
+    img[y0:y0 + th, x0:x1, :3] = col
+    for xx in (x0, x1):
+        img[y0 - tick:y0 + th, xx:xx + max(2, th), :3] = col
+
+    unit = CFG.get('_unit') or 'u'
+    label = ('%.*f' % (prec, length)).rstrip('0').rstrip('.') + ' ' + unit
+    font_px = max(10, int(size * 0.030))
+    font = _load_font(font_px)
+
+    im = Image.fromarray(np.clip(img * 255, 0, 255).astype(np.uint8))
+    dr = ImageDraw.Draw(im)
+    tx = x0
+    ty = y0 - tick - font_px - int(size * 0.006)
+    try:
+        dr.text((tx + 1, ty + 1), label, font=font, fill=(0, 0, 0))
+        dr.text((tx, ty), label, font=font, fill=(235, 235, 240))
+    except Exception:
+        pass
+    img[:, :, :] = np.asarray(im.convert('RGBA'), float) / 255.0
+
+
 def _draw_grid(img, size, step_px):
     """在背景上画等距网格，对齐到视图中心（即模型包围盒中心）"""
     if step_px < 4:
@@ -775,10 +1066,15 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
     if flip_v:
         w = -w
 
+    if not (np.isfinite(u).all() and np.isfinite(w).all()):
+        raise RuntimeError('模型坐标包含非法数值，无法投影')
+
     u -= (u.min() + u.max()) / 2
     w -= (w.min() + w.max()) / 2
     span = max(np.abs(u).max(), np.abs(w).max(), 1e-9)
     scale = float(CFG['margin']) * size / 2 / span
+    if not math.isfinite(scale) or scale <= 0:
+        raise RuntimeError('取景比例异常（scale=%r），已跳过该视图' % scale)
     px = u * scale + size / 2
     py = -(w * scale) + size / 2
     pz = v[:, d_ax] * d_sign
@@ -786,12 +1082,14 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
     img = np.zeros((size, size, 4), float)
     img[:, :, :3] = np.array(CFG['bg'], float) / 255.0
     img[:, :, 3] = 0.0 if alpha else 1.0
+    grid_px = 0.0
     if CFG.get('grid') or CFG.get('grid_step'):
         step_world = float(CFG.get('grid_step') or 0)
         if step_world > 0:
-            _draw_grid(img, size, step_world * scale)
+            grid_px = step_world * scale
         else:
-            _draw_grid(img, size, size / max(1, int(CFG.get('grid') or 1)))
+            grid_px = size / max(1, int(CFG.get('grid') or 1))
+        _draw_grid(img, size, grid_px)
 
     zb = np.full((size, size), -1e18)
 
@@ -815,8 +1113,6 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
     base = np.array(CFG['fg'], float) / 255.0
     cols = np.stack([shade * base[0], shade * base[1], shade * base[2]], 1)
 
-    order = sel[np.argsort((Z0 + Z1 + Z2)[sel] / 3.0)]
-
     texs = vtT = ftT = ftex = None
     if textured is not None:
         try:
@@ -824,6 +1120,63 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
         except Exception:
             textured = None
 
+    # ---- 亚像素三角形批量处理（面积 < 1 px²）----
+    # 720px 下高模的绝大多数面都落在这里，逐个走循环是主要瓶颈
+    areas = np.abs(den) / 2.0
+    bw = np.maximum.reduce([X0, X1, X2]) - np.minimum.reduce([X0, X1, X2])
+    bh = np.maximum.reduce([Y0, Y1, Y2]) - np.minimum.reduce([Y0, Y1, Y2])
+    try:
+        det = float(CFG.get('detail', 2))
+    except (TypeError, ValueError):
+        det = 2.0
+    if det <= 0:
+        tiny_mask = np.zeros(len(den), bool)      # 全部逐面精确光栅化
+    else:
+        with np.errstate(invalid='ignore'):
+            tiny_mask = ((np.abs(den) > 1e-9)
+                         & ((areas < 1.0) | ((bw <= det) & (bh <= det))))
+    tiny_idx = np.where(tiny_mask)[0]
+    if len(tiny_idx):
+        # 用包围盒左下角作为 2x2 填充块起点，避免点绘漏像素
+        bx = np.clip(np.floor(np.minimum.reduce([X0, X1, X2])[tiny_idx]).astype(np.int32),
+                     0, max(0, size - 2))
+        by = np.clip(np.floor(np.minimum.reduce([Y0, Y1, Y2])[tiny_idx]).astype(np.int32),
+                     0, max(0, size - 2))
+        tz = (Z0[tiny_idx] + Z1[tiny_idx] + Z2[tiny_idx]) / 3.0
+
+        base_rgb = np.array(CFG['fg'], float) / 255.0
+        col = np.repeat(base_rgb[None, :], len(tiny_idx), axis=0) * shade[tiny_idx][:, None]
+        if texs is not None and ftT is not None and vtT is not None and texs[0] is not None:
+            ta = ftT[tiny_idx, 0]
+            ok = ta >= 0
+            if ok.any():
+                oi = tiny_idx[ok]
+                tex0 = texs[0]
+                uu = np.mod((vtT[ftT[oi, 0], 0] + vtT[ftT[oi, 1], 0]
+                             + vtT[ftT[oi, 2], 0]) / 3.0, 1.0)
+                vv = np.mod((vtT[ftT[oi, 0], 1] + vtT[ftT[oi, 1], 1]
+                             + vtT[ftT[oi, 2], 1]) / 3.0, 1.0)
+                th, tw = tex0.shape[:2]
+                ix = np.clip((uu * tw).astype(int), 0, tw - 1)
+                iy = np.clip(((1.0 - vv) * th).astype(int), 0, th - 1)
+                col[np.where(ok)[0]] = tex0[iy, ix][:, :3] * shade[oi][:, None]
+
+        for dx in (0, 1):
+            for dy in (0, 1):
+                px_ = bx + dx
+                py_ = by + dy
+                cur = zb[py_, px_]
+                win = tz > cur
+                if not win.any():
+                    continue
+                w = np.where(win)[0]
+                zb[py_[w], px_[w]] = tz[w]
+                img[py_[w], px_[w], :3] = col[w]
+                if not alpha:
+                    img[py_[w], px_[w], 3] = 1.0
+
+    rest = sel[~tiny_mask[sel]] if len(sel) else sel
+    order = rest[np.argsort((Z0 + Z1 + Z2)[rest] / 3.0)]
     for i in order:
         x0, x1, x2 = X0[i], X1[i], X2[i]
         y0, y1, y2 = Y0[i], Y1[i], Y2[i]
@@ -895,6 +1248,9 @@ def render(v, f, u_ax, v_ax, d_ax, size, flip_u=False, flip_v=False,
 
     if wire:
         _draw_edges(img, px, py, f, size, alpha)
+
+    if CFG.get('bar'):
+        _draw_bar(img, size, scale, grid_px)
 
     return Image.fromarray(np.clip(img * 255, 0, 255).astype(np.uint8))
 
@@ -1092,6 +1448,8 @@ def process(path):
     print('=' * 56)
     print('正在处理：', os.path.basename(path))
     tmpdir = None
+    # 每文件基线：启发式只会改动本文件这一次，不影响后续文件
+    base_cfg = dict(CFG)
     try:
         ext = os.path.splitext(path)[1].lower()
         obj_path = None
@@ -1135,6 +1493,7 @@ def process(path):
         if CFG['skiplod']:
             parts = [p for p in parts if not re.search(r'LOD[1-9]', p[0], re.I)]
             print('  已跳过 LOD1+，剩余 %d 个部件' % len(parts))
+        parts = apply_visual_heuristics(parts)
         if not parts:
             print('  无可用网格，跳过该文件')
             return
@@ -1173,6 +1532,9 @@ def process(path):
             for i, part in enumerate(parts):
                 name, v, f, vt, ft = part[:5]
                 fmat = part[5] if len(part) > 5 else None
+                v, f, vt, ft = sanitize_geometry(v, f, vt, ft)
+                if len(f) == 0:
+                    continue
                 print('  [%d/%d] %s (%d verts)' % (i + 1, len(parts), name, len(v)))
                 render_one(v, f, vt, ft, os.path.join(sub, '%02d_%s' % (i + 1, _safe(name))), tex, fmat)
             print('  输出目录：', sub)
@@ -1181,6 +1543,13 @@ def process(path):
             if len(parts) > 1:
                 print('  检测到 %d 个部件，已合并渲染；如需分别输出请使用 -split' % len(parts))
             v, f, vt, ft, fmat = merge_parts(parts)
+            n_before = len(f)
+            v, f, vt, ft = sanitize_geometry(v, f, vt, ft)
+            if len(f) == 0:
+                print('  无有效几何，跳过该文件')
+                return
+            if fmat is not None and len(fmat) != len(f):
+                fmat = None
             if CFG.get('grid_step'):
                 unit = CFG.get('_unit') or '模型单位'
                 print('  网格：间距 %.4g %s' % (float(CFG['grid_step']), unit))
@@ -1191,12 +1560,32 @@ def process(path):
                 print('  网格：%d 格，间距 %.4g %s（模型最长边 %.4g）'
                       % (n, span / n, unit, span))
             print('  顶点数 %d，面数 %d' % (len(v), len(f)))
+
+            # 自动启发式：只调性能参数，不改输出语义
+            if not CFG.get('no_auto') and not CFG.get('_detail_set'):
+                density = len(f) / float(CFG['size'] ** 2)
+                if density > 1.5:
+                    det = 4
+                elif density > 0.5:
+                    det = 3
+                elif density < 0.05:
+                    det = 1
+                else:
+                    det = 2
+                if det != CFG['detail']:
+                    CFG['detail'] = det
+                    print('  自动：面密度 %.2f/像素，-detail 设为 %d（-no-auto 可关闭）'
+                          % (density, det))
+            if CFG.get('no_auto'):
+                print('  自动启发式已关闭')
             render_one(v, f, vt, ft, outdir, tex, fmat)
             print('  输出目录：', outdir)
             _finish(outdir)
     finally:
         if tmpdir and os.path.isdir(tmpdir):
             shutil.rmtree(tmpdir, ignore_errors=True)
+        CFG.clear()
+        CFG.update(base_cfg)
 
 
 def pause(msg='按回车键退出……'):
@@ -1225,12 +1614,18 @@ def _utf8_console():
 
 
 def _cfg_is_default():
-    return all(CFG.get(k) == v for k, v in DEFAULT_CFG.items())
+    for k, v in DEFAULT_CFG.items():
+        if k.startswith('_'):
+            continue
+        if CFG.get(k) != v:
+            return False
+    return True
 
 
 def main():
     _utf8_console()
     files = parse_args(sys.argv[1:])
+    validate_cfg()
     if CFG.get('help'):
         print(__doc__)
         print(PARAM_TABLE)
