@@ -128,6 +128,7 @@ No options means six views, nothing else.
 | `-grid-step 0.5` | grid spacing in model units, takes priority over `-grid` |
 | `-bar` | draw a scale bar with value and unit |
 | `-detail 2` | precision: `0` rasterizes every triangle exactly (slowest); higher is faster and coarser |
+| `-tex-max 2048` | max texture edge; larger textures are downscaled (`0` disables) |
 | `-no-auto` | disable the performance heuristic (see below) |
 | `-auto` | enable the experimental visual heuristics (see below) |
 
@@ -305,6 +306,17 @@ machine at 720 px for six views:
 
 Dense models that cover much of the frame (5–10 px per triangle) are the slowest
 case; lowering `-size` to 512 usually halves the time.
+
+
+**Texture memory**: three 8K textures (8192×8192) expand to about 6.9 GB of float
+arrays. The default `-tex-max 2048` downscales them first and brings the peak to
+roughly 0.7 GB with no visible difference (output is 720 px by default).
+
+```
+3×8K textures, -size 512
+  default (2048)   14.6 s   peak 723 MB
+  -tex-max 0       22.0 s   peak 6896 MB
+```
 
 `-detail 0` disables the sub-pixel batch path and rasterizes every triangle
 exactly. On a 61k-triangle smooth model only 0.08% of pixels differ (thin gaps

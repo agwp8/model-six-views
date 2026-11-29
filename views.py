@@ -84,6 +84,7 @@ CFG = {
     'grid_alpha': False,       # 网格是否画在透明背景上
     'bar': False,              # 是否绘制比例尺
     'detail': 2,               # 精细度：0=逐面精确，数字越大越快越粗
+    'tex_max': 2048,           # 贴图最长边上限，超过则降采样（0=不限制）
     'no_auto': False,          # 关闭自动启发式（性能层）
     'auto': False,             # 实验性视觉启发式（默认关闭）
     '_explicit': set(),        # 用户显式指定的参数名
@@ -108,6 +109,7 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
   -grid 10               背景参考网格，10 格
   -grid-step 0.5         网格间距（模型单位），优先于 -grid
   -bar                   在图上绘制比例尺（带数值与单位）
+  -tex-max 2048          贴图最长边上限，超过则降采样（0=不限制）
   -detail 0              精细度：0=每面精确光栅化（最慢最准），
                          1/2/3/4=亚像素面走批量路径（默认 2）
   -no-auto               关闭性能启发式（不按面密度调整 -detail）
@@ -143,7 +145,7 @@ PARAM_TABLE = '''可用参数（留空并回车 = 仅输出六视图）
 
 FLAGS = {'-gif', '-wire', '-alpha', '-persp', '-sheet', '-split', '-skip-lod', '-bar', '-auto', '-no-auto',
          '-zip', '-open', '-quiet', '-help', '-h'}
-VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', '-grid-step', '-detail',
+VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', '-grid-step', '-detail', '-tex-max',
           '-bg', '-fg', '-edge', '-margin', '-light', '-ambient', '-up',
           '-flip', '-scale', '-format', '-quality', '-out', '-gif-duration'}
 
@@ -191,8 +193,8 @@ def parse_args(argv):
             if i + 1 < len(argv):
                 raw = argv[i + 1]
                 try:
-                    if key in ('turntable', 'size', 'quality', 'gif-duration', 'grid', 'detail'):
-                        CFG[key] = int(raw)
+                    if key in ('turntable', 'size', 'quality', 'gif-duration', 'grid', 'detail', 'tex-max'):
+                        CFG[key.replace('-', '_')] = int(raw)
                         if key == 'detail':
                             CFG['_detail_set'] = True
                     elif key == 'grid-step':
@@ -349,6 +351,30 @@ def apply_visual_heuristics(parts):
 
 MAX_COORD = 1e9      # 建模里不可能有十亿单位以上的坐标
 MAX_UV = 1e6         # UV 允许平铺，但不能是无意义的天文数字
+
+
+def long_path(path):
+    """Windows 下超过 240 字符时加 \\?\ 前缀"""
+    if os.name != 'nt':
+        return path
+    p = os.path.abspath(path)
+    if len(p) < 240 or p.startswith('\\\\?\\'):
+        return p
+    return '\\\\?\\' + p
+
+
+def ensure_dir(path):
+    """建目录并做一次写入探针，返回 (ok, 错误信息)"""
+    try:
+        target = long_path(path)
+        os.makedirs(target, exist_ok=True)
+        probe = os.path.join(target, '.write_test.tmp')
+        with open(probe, 'w', encoding='utf-8') as f:
+            f.write('x')
+        os.remove(probe)
+        return True, ''
+    except OSError as e:
+        return False, str(e)
 
 
 def sanitize_geometry(v, f, vt=None, ft=None):
@@ -899,6 +925,13 @@ def find_textures(obj_path):
                         if not os.path.exists(p):
                             continue
                         im = Image.open(p)
+                        _lim = CFG.get('tex_max')
+                        limit = 2048 if _lim is None else int(_lim)
+                        if limit > 0 and max(im.size) > limit:
+                            ratio = max(im.size) / float(limit)
+                            im = im.resize((max(1, int(im.width / ratio)),
+                                            max(1, int(im.height / ratio))),
+                                           Image.BILINEAR)
                         if im.mode in ('RGBA', 'LA', 'P'):
                             arr = np.asarray(im.convert('RGBA'), float) / 255.0
                         else:
@@ -1513,7 +1546,12 @@ def process(path):
             outdir = os.path.abspath(str(CFG['out']).replace('%name%', base))
         else:
             outdir = os.path.join(os.path.dirname(path), base + '_六视图')
-        os.makedirs(outdir, exist_ok=True)
+        outdir = long_path(outdir)
+        ok_dir, err = ensure_dir(outdir)
+        if not ok_dir:
+            print('  错误：输出目录不可写 —— %s' % err)
+            print('  请用 -out 指定其他目录，例如：-out D:\\输出')
+            return False
 
         def _finish(d):
             if CFG.get('zip'):
@@ -1591,6 +1629,10 @@ def process(path):
             render_one(v, f, vt, ft, outdir, tex, fmat)
             print('  输出目录：', outdir)
             _finish(outdir)
+        return True
+    except Exception as e:
+        print('  处理失败：', e)
+        return False
     finally:
         if tmpdir and os.path.isdir(tmpdir):
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -1662,15 +1704,25 @@ def main():
         if ans:
             parse_args(ans.split())
             print('已应用参数：%s' % ans)
+    failed = 0
     for f in files:
-        if os.path.isfile(f):
-            try:
-                process(f)
-            except Exception as e:
-                print('  处理失败：', e)
-    print('\n全部处理完成。')
+        if not os.path.isfile(f):
+            print('  跳过（文件不存在）：', f)
+            failed += 1
+            continue
+        try:
+            if process(f) is False:
+                failed += 1
+        except Exception as e:
+            print('  处理失败：', e)
+            failed += 1
+    if failed:
+        print('\n处理完成，%d 个文件失败。' % failed)
+    else:
+        print('\n全部处理完成。')
     pause()
+    return 0 if failed == 0 else 1
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main() or 0)
