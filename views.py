@@ -49,69 +49,77 @@ from PIL import Image, ImageDraw, ImageFont
 
 # ---------------------------------------------------------------- 语言
 TR_PAIRS = [
-    ('已加载配置文件', 'config loaded'),
-    ('配置文件读取失败', 'failed to read config'),
-    ('的值无效', 'has invalid value'),
-    ('无效，已忽略', 'invalid, ignored'),
-    ('为非有限值，已忽略', 'is not finite, ignored'),
-    ('超出范围，已修正为', 'out of range, clamped to'),
-    ('已关闭网格', 'grid disabled'),
-    ('无效，已恢复默认方向', 'invalid, reset to default'),
-    ('已置零', 'set to zero'),
+    # 顺序重要：长句在前，避免被短片段截断
+    ('已合并渲染；如需分别输出请使用 -split', 'merged; use -split to render parts separately'),
+    ('内置解析器不支持该 .blend 版本（Blender 2.80 及以上），改用 Blender 转换',
+     'built-in reader cannot handle this .blend (Blender 2.80+); using Blender instead'),
+    ('已用内置解析器读取（Blender <= 2.79 格式），无需 Blender',
+     'read with the built-in parser (Blender <= 2.79 format); Blender not needed'),
+    ('正在通过 Blender 转换，首次执行耗时较长', 'converting via Blender (the first run takes longer)'),
+    ('需要 Blender 才能读取 .blend 文件，但未能自动找到。',
+     'Blender is required to read .blend files, but it was not found.'),
+    ('请输入 blender.exe 的完整路径（直接回车则放弃）：',
+     'Enter the full path to blender.exe (press Enter to skip):'),
+    ('未找到 Blender，无法读取 .blend 文件。可任选一种方式：',
+     'Blender not found, cannot read .blend. Pick one of these:'),
+    ('错误：输出目录不可写', 'error: output directory is not writable'),
+    ('请用 -out 指定其他目录，例如：-out D:\\输出',
+     'use -out to pick another directory, e.g. -out D:\\output'),
     ('警告：忽略', 'warning: dropped'),
-    ('个非法顶点', 'illegal vertices'),
-    ('个面', 'faces'),
-    ('个 UV 非法', 'invalid UVs'),
+    ('个非法顶点（NaN/Inf/超大）', 'illegal vertices (NaN/Inf/oversized)'),
+    ('参数 grid_step<=0，已关闭网格', 'grid_step <= 0, grid disabled'),
+    ('参数 light 无效，已恢复默认方向', 'invalid light vector, reset to default'),
+    ('自动启发式已关闭', 'automatic heuristics disabled'),
+    ('自动：面密度', 'auto: triangle density'),
+    ('已加载配置文件', 'config loaded'),
+    ('配置文件读取失败', 'failed to read config file'),
+    ('已写入配置', 'saved to config'),
+    ('写入配置失败', 'failed to write config'),
+    ('路径不存在', 'path does not exist'),
+    ('该目录下没有 blender.exe', 'blender.exe not found in that directory'),
     ('正在处理：', 'processing:'),
+    ('检测到', 'found'),
+    ('个部件：', 'parts:'),
+    ('个部件分别输出', 'parts written separately'),
+    ('分离输出模式：', 'split mode:'),
+    ('已跳过 LOD1+，剩余', 'LOD1+ skipped, remaining'),
+    ('无可用网格，跳过该文件', 'no usable mesh, file skipped'),
+    ('六视图输出完成：', 'six views written:'),
+    ('环视输出完成，共', 'turntable frames written:'),
+    ('已加载材质贴图', 'textures loaded:'),
     ('顶点数', 'vertices'),
     ('面数', 'faces'),
-    ('六视图输出完成：', 'six views written:'),
-    ('环视输出完成，共', 'turntable frames:'),
     ('输出目录：', 'output dir:'),
-    ('已加载材质贴图', 'textures loaded:'),
-    ('检测到', 'found'),
-    ('个部件', 'parts'),
-    ('已跳过 LOD1+', 'LOD1+ skipped'),
-    ('无可用网格，跳过该文件', 'no usable mesh, skipped'),
-    ('分离输出模式：', 'split mode:'),
-    ('个部件分别输出', 'parts written separately'),
-    ('错误：输出目录不可写', 'error: output directory is not writable'),
-    ('请用 -out 指定其他目录', 'use -out to choose another directory'),
     ('已生成压缩包：', 'archive written:'),
-    ('压缩包生成失败', 'archive failed'),
-    ('正在通过 Blender 转换，首次执行耗时较长', 'converting via Blender (first run is slow)'),
-    ('已用内置解析器读取', 'parsed with built-in reader'),
-    ('内置解析器不支持该 .blend 版本', 'built-in reader does not support this .blend'),
-    ('改用 Blender 转换', 'switching to Blender'),
-    ('Assimp 解析失败', 'Assimp failed'),
+    ('压缩包生成失败', 'failed to create archive'),
     ('网格：', 'grid:'),
     ('间距', 'spacing'),
     ('模型单位', 'model units'),
-    ('自动：面密度', 'auto: density'),
-    ('自动启发式已关闭', 'auto heuristics disabled'),
-    ('应按回车', 'press enter'),
+    ('超出范围，已修正为', 'out of range, clamped to'),
+    ('的值无效', 'has an invalid value'),
+    ('为非有限值，已忽略', 'is not finite, ignored'),
+    ('无效，已忽略', 'invalid, ignored'),
+    ('无效，已恢复默认', 'invalid, reset to default'),
+    ('个 UV 非法，已置零', 'invalid UVs, zeroed'),
+    ('个面', 'faces'),
     ('全部处理完成', 'all done'),
     ('处理完成', 'finished'),
     ('个文件失败', 'file(s) failed'),
-    ('跳过（文件不存在）', 'skipped (missing)'),
-    ('已应用参数：', 'applied:'),
-    ('请输入参数后回车', 'enter options'),
-    ('留空并回车 = 仅输出六视图', 'empty = six views only'),
-    ('已合并渲染；如需分别输出请使用 -split', 'merged; use -split for separate outputs'),
+    ('跳过（文件不存在）', 'skipped (file not found)'),
+    ('已应用参数：', 'applied options:'),
+    ('跳过该文件', 'file skipped'),
+    ('个部件', 'parts'),
     ('张', ''),
-    ('，', ', '),
-    ('。', '.'),
-    ('：', ': '),
-    ('-split 匹配', '-split matched'),
-    ('按回车键退出', 'press enter to exit'),
 ]
-
 
 def _P(*args, **kw):
     """print 的翻译包装：-lang en 时替换中文片段"""
     text = ' '.join(str(a) for a in args)
     if CFG.get('lang') == 'en':
         for zh, en in TR_PAIRS:
+            text = text.replace(zh, en)
+        for zh, en in (('，', ', '), ('。', '.'), ('：', ': '),
+                       ('（', ' ('), ('）', ')'), ('、', ', ')):
             text = text.replace(zh, en)
     import builtins
     builtins.print(text, **kw)
@@ -1771,10 +1779,13 @@ def main():
         _P()
         _P('已接收文件 %d 个：%s' % (len(files), ', '.join(os.path.basename(f) for f in files)))
         _P('-' * 60)
-        _P(PARAM_TABLE)
-        _P('-' * 60)
+        print(PARAM_TABLE)
+        print('-' * 60)
+        print('输入参数后回车 / Enter options')
+        print('  留空 = 仅输出六视图 / empty = six views only')
+        print('  English messages: -lang en   (or set -lang in the config file)')
         try:
-            ans = input('请输入参数后回车（留空并回车 = 仅输出六视图）> ').strip()
+            ans = input('参数 / options > ').strip()
         except EOFError:
             ans = ''
         if ans:
