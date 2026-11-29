@@ -24,3 +24,7 @@ samples/*.png
 # docs 生成物（由 docs/make_demo.py 产生）
 docs/demo_knot.obj
 docs/demo_knot_六视图/
+
+# 本地测试样例（不提交）
+测试样例/
+
