@@ -380,6 +380,16 @@ def sanitize_geometry(v, f, vt=None, ft=None):
     f = f[~drop]
     if ft is not None and len(ft) == drop.shape[0]:
         ft = ft[~drop]
+
+    # 只保留仍被面引用的顶点，否则残留的非法顶点会让投影整体失败
+    if len(f):
+        used = np.unique(f)
+        if len(used) < len(v):
+            remap = np.full(len(v), -1, np.int64)
+            remap[used] = np.arange(len(used), dtype=np.int64)
+            f = remap[f]
+            v = v[used]
+
     print('  警告：忽略 %d 个非法顶点（NaN/Inf/超大）、%d 个面' % (n_bad, n_drop))
     return v, f, vt, ft
 
