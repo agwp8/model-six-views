@@ -172,7 +172,6 @@ def parse_args(argv):
                         CFG[key] = int(raw)
                     elif key == 'grid-step':
                         CFG['grid_step'] = float(raw)
-                        CFG[key.replace('-', '_')] = int(raw)
                     elif key in ('margin', 'scale'):
                         CFG[key] = float(raw)
                     elif key in ('bg', 'fg', 'edge'):

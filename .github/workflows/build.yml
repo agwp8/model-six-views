@@ -55,7 +55,9 @@ jobs:
             单文件可执行版本，解压即用。
 
             - 支持 `.obj` `.fbx` `.dae` `.glb` `.gltf` `.stl` `.ply` `.3ds`
-            - `.blend`：Blender 2.79 及更早可直接读取，2.80 及以上需本机安装 Blender
+            - `.blend`：2.79 及更早由内置 Assimp 读取；2.80 及以上需本机安装 Blender
             - 纯 CPU 软件渲染，无需显卡
+
+            **本版本更新内容**：见 [CHANGELOG](https://github.com/agwp8/model-six-views/blob/main/CHANGELOG.md)
 
             许可：Apache License 2.0（见压缩包内 `LICENSE` 与 `NOTICE`）。
