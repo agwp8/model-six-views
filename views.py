@@ -1847,6 +1847,8 @@ def main():
     _utf8_console()
     files = parse_args(sys.argv[1:])
     if any(a == '-lang' for a in sys.argv[1:]):
+        import builtins as _bt
+        _bt.print(PARAM_TABLE_EN if CFG.get('lang') == 'en' else PARAM_TABLE)
         _remember_line('-lang %s' % CFG.get('lang', 'zh'))
     validate_cfg()
     if CFG.get('help'):
