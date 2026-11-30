@@ -141,7 +141,7 @@ No options means six views, nothing else.
 | `-grid-step 0.5` | grid spacing in model units, takes priority over `-grid` |
 | `-bar` | draw a scale bar with value and unit |
 | `-detail 2` | precision: `0` rasterizes every triangle exactly (slowest); higher is faster and coarser |
-| `-lang en` | runtime message language: `zh` (default) / `en` |
+| `-lang en` | English messages and `-help`; the choice is written to `config.cfg` for later runs |
 | `-tex-max 2048` | max texture edge; larger textures are downscaled (`0` disables) |
 | `-no-auto` | disable the performance heuristic (see below) |
 | `-auto` | enable the experimental visual heuristics (see below) |

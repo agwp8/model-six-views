@@ -230,6 +230,72 @@ VALUED = {'-turntable', '-size', '-blender', '-only', '-hide', '-enc', '-grid', 
           '-flip', '-scale', '-format', '-quality', '-out', '-gif-duration'}
 
 
+PARAM_TABLE_EN = '''Options (empty = six views only):
+  -split                 write each part to its own folder
+  -only Body,Hair        render only parts whose name matches
+  -hide Jacket,Boots     exclude matching parts (clothing, accessories)
+  -skip-lod              skip LOD1/2/3, keep the highest detail
+  -turntable 24          extra 24 turntable frames (15 degrees apart)
+  -gif                   compose turntable frames into a GIF
+  -wire                  overlay wireframe
+  -alpha                 transparent background
+  -persp                 slight perspective (default orthographic)
+  -size 1080             image edge in px, default 720
+  -sheet                 also write a 2x3 contact sheet
+  -enc gbk               text encoding: auto / utf8 / gbk, default auto
+  -tex-max 2048          max texture edge, larger ones are downscaled (0 = no limit)
+  -lang en               message language: zh (default) / en
+
+  -- Appearance --
+  -bg 26,26,30           background color (RGB)
+  -fg 220,190,180        surface base color (RGB)
+  -edge 70,200,255       wireframe color (with -wire)
+  -margin 0.94           framing ratio, 0.5-1.0
+  -light 0.35,0.45,0.82  light direction
+  -ambient 0.15          darkest-side brightness (ambient)
+  -bar                   draw a scale bar with value and unit
+
+  -- Grid --
+  -grid 10               background reference grid, 10 cells
+  -grid-step 0.5         grid spacing in model units (overrides -grid)
+
+  -- Geometry --
+  -up z                  model up-axis: z (default) or y
+  -flip x                mirror axes: x / y / z / x,z
+  -scale 1.0             display scale
+
+  -- Output --
+  -out D:\\out\\%name%   output directory
+  -format jpg            png / jpg / webp
+  -quality 92            jpg / webp quality
+  -gif-duration 80       GIF frame duration in ms, 0 = auto
+  -zip                   also write a zip archive
+  -open                  open the output folder when done
+  -quiet                 errors only
+  -detail 0              precision: 0 = exact per-triangle, 1-4 = batched
+  -no-auto               disable the density-based -detail heuristic
+  -auto                  experimental visual heuristics
+
+Example:  -split -skip-lod -size 1080
+'''
+
+
+DOC_EN = """Model Six Views — orthographic six-view renderer
+
+Usage: drop a model onto the executable, or pass it on the command line.
+    six-views.exe model.obj                       six views only
+    six-views.exe model.obj -turntable 24         24 extra turntable frames
+    six-views.exe model.obj -turntable 24 -gif    turntable frames + GIF
+    six-views.exe model.obj -size 1080 -alpha     1080 px + transparent background
+    six-views.exe model.obj -wire -sheet          wireframe + contact sheet
+
+Supported formats:
+    .obj                                  built-in parser
+    .fbx/.dae/.glb/.gltf/.stl/.ply/.3ds   bundled Assimp
+    .blend                                requires a local Blender install
+"""
+
+
 def _config_tokens():
     """读取 exe 同目录的 六视图.cfg（每行一个参数，支持 # 注释）"""
     base = os.path.dirname(os.path.abspath(
@@ -771,6 +837,25 @@ def _cfg_path():
     base = os.path.dirname(os.path.abspath(
         sys.executable if getattr(sys, 'frozen', False) else __file__))
     return os.path.join(base, '六视图.cfg')
+
+
+def _remember_line(line):
+    """把一行参数追加到配置文件（已存在则跳过）"""
+    target = _cfg_path()
+    try:
+        existing = ''
+        if os.path.exists(target):
+            existing = open(target, encoding='utf-8-sig').read()
+        if line.strip() in existing:
+            return
+        with open(target, 'a', encoding='utf-8', newline='\n') as f:
+            if existing and not existing.endswith('\n'):
+                f.write('\n')
+            f.write('\n# 以下由程序自动添加 / added automatically\n')
+            f.write(line + '\n')
+        print('  已写入配置 / saved to config: %s' % target)
+    except Exception as e:
+        print('  写入配置失败 / failed to write config: %s' % e)
 
 
 def _remember_blender(path):
@@ -1761,16 +1846,20 @@ def _cfg_is_default():
 def main():
     _utf8_console()
     files = parse_args(sys.argv[1:])
+    if any(a == '-lang' for a in sys.argv[1:]):
+        _remember_line('-lang %s' % CFG.get('lang', 'zh'))
     validate_cfg()
     if CFG.get('help'):
-        _P(__doc__)
-        _P(PARAM_TABLE)
+        import builtins as _bt
+        _bt.print(DOC_EN if CFG.get('lang') == 'en' else __doc__)
+        _bt.print(PARAM_TABLE_EN if CFG.get('lang') == 'en' else PARAM_TABLE)
         pause()
         return
     if CFG.get('quiet'):
         sys.stdout = open(os.devnull, 'w', encoding='utf-8')
     if not files:
-        _P(__doc__)
+        import builtins as _bt
+        _bt.print(DOC_EN if CFG.get('lang') == 'en' else __doc__)
         pause()
         return
 
@@ -1779,7 +1868,7 @@ def main():
         _P()
         _P('已接收文件 %d 个：%s' % (len(files), ', '.join(os.path.basename(f) for f in files)))
         _P('-' * 60)
-        print(PARAM_TABLE)
+        print(PARAM_TABLE_EN if CFG.get('lang') == 'en' else PARAM_TABLE)
         print('-' * 60)
         print('输入参数后回车 / Enter options')
         print('  留空 = 仅输出六视图 / empty = six views only')
